@@ -12,11 +12,15 @@ pub struct Settings {
     pub cursor: bool,
     /// Previent quand un spectateur arrive.
     pub notify: bool,
+    /// La croix range Plume pres de l'horloge au lieu de le quitter.
+    pub tray: bool,
+    /// L'utilisateur a deja ete prevenu qu'il y reste.
+    pub tray_told: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { english: None, quality: 2, internet: false, boost: true, cursor: true, notify: true }
+        Self { english: None, quality: 2, internet: false, boost: true, cursor: true, notify: true, tray: true, tray_told: false }
     }
 }
 
@@ -44,6 +48,8 @@ impl Settings {
                 ("volume_auto", Some(f)) => s.boost = f,
                 ("curseur", Some(f)) => s.cursor = f,
                 ("prevenir", Some(f)) => s.notify = f,
+                ("horloge", Some(f)) => s.tray = f,
+                ("horloge_dit", Some(f)) => s.tray_told = f,
                 ("qualite", _) => s.quality = v.trim().parse().ok().filter(|q| *q < 4).unwrap_or(s.quality),
                 _ => {}
             }
@@ -54,8 +60,8 @@ impl Settings {
     fn text(&self) -> String {
         let lang = self.english.map_or("auto".to_string(), |e| (e as u8).to_string());
         format!(
-            "anglais={lang}\nqualite={}\ninternet={}\nvolume_auto={}\ncurseur={}\nprevenir={}\n",
-            self.quality, self.internet as u8, self.boost as u8, self.cursor as u8, self.notify as u8
+            "anglais={lang}\nqualite={}\ninternet={}\nvolume_auto={}\ncurseur={}\nprevenir={}\nhorloge={}\nhorloge_dit={}\n",
+            self.quality, self.internet as u8, self.boost as u8, self.cursor as u8, self.notify as u8, self.tray as u8, self.tray_told as u8
         )
     }
 
@@ -72,7 +78,7 @@ mod tests {
     use super::*;
     #[test]
     fn aller_retour_et_valeurs_abimees() {
-        let s = Settings { english: Some(true), quality: 0, internet: true, boost: false, cursor: false, notify: false };
+        let s = Settings { english: Some(true), quality: 0, internet: true, boost: false, cursor: false, notify: false, tray: false, tray_told: true };
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());
         assert_eq!(Settings::parse("qualite=99\ninternet=oui\nn'importe quoi"), Settings::default());

@@ -15,14 +15,14 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // ---------- Mesures ----------
@@ -138,20 +138,27 @@ const ID_BOOST: usize = 131;
 const ID_CURSOR: usize = 132;
 const ID_NOTIFY: usize = 133;
 const ID_GITHUB: usize = 134;
+const ID_TRAY: usize = 135;
 const ID_ITEM: usize = 140;
 /// Boutons reserves aux listes ; au-dela, on tourne les pages.
 const ITEMS: usize = 8;
 const TILES: usize = 6;
 
 /// Ordre de creation = ordre de la touche Tab.
-const ORDER: [usize; 30] = [
+const ORDER: [usize; 31] = [
     ID_BACK, ID_SRC, ID_SOUND, ID_QUAL, ID_NET, ID_ITEM, ID_ITEM + 1, ID_ITEM + 2, ID_ITEM + 3, ID_ITEM + 4, ID_ITEM + 5,
     ID_ITEM + 6, ID_ITEM + 7, ID_PREV, ID_NEXT, ID_COPY, ID_PAUSE, ID_MUTE, ID_LIVE_SOUND, ID_LIVE_SRC, ID_LANG, ID_BOOST,
-    ID_CURSOR, ID_NOTIFY, ID_GITHUB, ID_GO, ID_UPDATE, ID_GEAR, ID_MIN, ID_CLOSE,
+    ID_CURSOR, ID_NOTIFY, ID_TRAY, ID_GITHUB, ID_GO, ID_UPDATE, ID_GEAR, ID_MIN, ID_CLOSE,
 ];
 
 /// Une mise a jour vient d'etre installee.
 const WM_UPDATED: u32 = WM_APP + 1;
+/// Ressort la fenetre (envoye par une deuxieme instance).
+const WM_OPEN: u32 = WM_APP + 2;
+/// Souris sur l'icone pres de l'horloge.
+const WM_TRAY: u32 = WM_APP + 3;
+/// Quitte pour de bon, sans se ranger pres de l'horloge.
+const WM_LEAVE: u32 = WM_APP + 4;
 
 const T_LIVE: usize = 1;
 const T_COPIED: usize = 2;
@@ -285,6 +292,9 @@ struct App {
     /// Message sous le bouton, et s'il signale une erreur.
     note: (String, bool),
     updated: bool,
+    /// Fenetre cachee, seule l'icone pres de l'horloge reste ; et sa bulle.
+    docked: bool,
+    tip: String,
     exe: std::path::PathBuf,
 
     kids: Vec<(usize, HWND)>,
@@ -387,6 +397,8 @@ impl App {
             sound: SoundChoice::None,
             note: Default::default(),
             updated: false,
+            docked: false,
+            tip: "Plume".into(),
             exe: std::env::current_exe().unwrap_or_default(),
             kids: kids.to_vec(),
             shown: Vec::new(),
@@ -538,7 +550,10 @@ impl App {
                     (ID_NOTIFY, row(3), look(Switch, icon::BELL, tr("Prévenir à l'arrivée", "Notify on arrival"))
                         .detail(tr("Petit son quand un spectateur arrive", "Plays a short sound when a viewer joins"))
                         .on(s.notify)),
-                    (ID_GITHUB, row(4), look(Row, icon::GITHUB, tr("Page du projet", "Project page")).detail(&format!("Plume {}, GitHub", update::version()))),
+                    (ID_TRAY, row(4), look(Switch, icon::DOCK, tr("Garder Plume ouvert", "Keep Plume running"))
+                        .detail(tr("La croix le range près de l'horloge", "Closing puts it next to the clock"))
+                        .on(s.tray)),
+                    (ID_GITHUB, row(5), look(Row, icon::GITHUB, tr("Page du projet", "Project page")).detail(&format!("Plume {}, GitHub", update::version()))),
                 ]);
             }
         }
@@ -663,6 +678,9 @@ impl App {
     }
 
     unsafe fn previews(&mut self) {
+        if self.docked {
+            return;
+        }
         let tiles: Vec<_> = self.shown.iter().filter(|i| i.2.kind == Kind::Tile).cloned().collect();
         for (id, [x, y, w, h], l) in tiles {
             let [fx, fy, fw, fh] = frame(w, h);
@@ -811,6 +829,7 @@ impl App {
             }
             ID_NET => self.set.internet ^= true,
             ID_NOTIFY => self.set.notify ^= true,
+            ID_TRAY => self.set.tray ^= true,
             ID_BOOST => {
                 self.set.boost ^= true;
                 if let Some(s) = &self.share {
@@ -844,7 +863,7 @@ impl App {
             i if (ID_ITEM..ID_ITEM + ITEMS).contains(&i) => return self.pick(self.first + i - ID_ITEM),
             _ => return,
         }
-        if [ID_NET, ID_NOTIFY, ID_BOOST, ID_CURSOR, ID_LANG].contains(&id) {
+        if [ID_NET, ID_NOTIFY, ID_TRAY, ID_BOOST, ID_CURSOR, ID_LANG].contains(&id) {
             self.set.save();
         }
         self.arrange();
@@ -868,8 +887,82 @@ impl App {
     unsafe fn restart(&mut self) {
         // --relance : cette instance-ci est encore la pour un instant.
         if self.share.is_none() && std::process::Command::new(&self.exe).arg("--relance").spawn().is_ok() {
-            let _ = PostMessageW(Some(self.win), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(self.win), WM_LEAVE, WPARAM(0), LPARAM(0));
         }
+    }
+
+    // ---------- Pres de l'horloge ----------
+
+    /// Ajoute, modifie ou retire l'icone ; `say` affiche en plus une notification.
+    unsafe fn tray(&mut self, action: NOTIFY_ICON_MESSAGE, say: &str) -> bool {
+        fn copy(to: &mut [u16], s: &str) {
+            let n = to.len() - 1; // garde le zero final
+            for (d, c) in to[..n].iter_mut().zip(s.encode_utf16()) {
+                *d = c;
+            }
+        }
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        let (w, h) = (GetSystemMetricsForDpi(SM_CXSMICON, self.dpi), GetSystemMetricsForDpi(SM_CYSMICON, self.dpi));
+        let icon = LoadImageW(Some(inst.into()), PCWSTR(1 as _), IMAGE_ICON, w, h, LR_SHARED).unwrap_or_default();
+        let mut d = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.win,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: HICON(icon.0),
+            ..Default::default()
+        };
+        copy(&mut d.szTip, &self.tip);
+        if !say.is_empty() {
+            d.uFlags |= NIF_INFO;
+            d.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+            copy(&mut d.szInfoTitle, "Plume");
+            copy(&mut d.szInfo, say);
+        }
+        Shell_NotifyIconW(action, &d).as_bool()
+    }
+
+    /// Texte de la barre des taches et de l'icone.
+    unsafe fn title(&mut self, t: &str) {
+        text(self.win, t);
+        if self.tip != t {
+            self.tip = t.into();
+            if self.docked {
+                self.tray(NIM_MODIFY, "");
+            }
+        }
+    }
+
+    /// Faux si l'icone n'a pas pu etre posee : la fenetre deviendrait introuvable.
+    unsafe fn dock(&mut self) -> bool {
+        if !self.set.tray {
+            return false;
+        }
+        let first = !self.set.tray_told;
+        let say = tr("Plume reste ouvert ici. Clic droit pour le quitter.", "Plume is still running here. Right-click to quit.");
+        if !self.docked && !self.tray(NIM_ADD, if first { say } else { "" }) {
+            return false;
+        }
+        if first {
+            self.set.tray_told = true;
+            self.set.save();
+        }
+        self.docked = true;
+        self.drop_previews();
+        let _ = ShowWindow(self.win, SW_HIDE);
+        release(); // plus rien a dessiner
+        true
+    }
+
+    unsafe fn open(&mut self) {
+        let _ = ShowWindow(self.win, if IsIconic(self.win).as_bool() { SW_RESTORE } else { SW_SHOW });
+        if self.docked {
+            self.docked = false;
+            self.tray(NIM_DELETE, "");
+            self.turn();
+        }
+        let _ = SetForegroundWindow(self.win);
     }
 
     // ---------- Partage ----------
@@ -879,7 +972,10 @@ impl App {
         self.note = (note.into(), error);
         let _ = KillTimer(Some(self.win), T_LIVE);
         let _ = UnregisterHotKey(Some(self.win), HOTKEY);
-        text(self.win, "Plume");
+        self.title("Plume");
+        if self.docked && error {
+            self.tray(NIM_MODIFY, note);
+        }
         self.go(Page::Home);
     }
 
@@ -963,7 +1059,7 @@ impl App {
             1 => tr("Plume (1 spectateur)", "Plume (1 viewer)").to_string(),
             n => format!("Plume ({n} {})", tr("spectateurs", "viewers")),
         };
-        text(self.win, &title);
+        self.title(&title);
         let m = self.meter.read(&sh);
         if self.history.len() >= HISTORY {
             self.history.remove(0);
@@ -994,7 +1090,7 @@ impl App {
             link: self.link.clone(),
         };
         self.view = view;
-        if IsIconic(self.win).as_bool() {
+        if self.docked || IsIconic(self.win).as_bool() {
             return;
         }
         if self.page == Page::Home {
@@ -1004,6 +1100,9 @@ impl App {
     }
 
     unsafe fn copy_link(&mut self) {
+        if self.link.is_empty() {
+            return;
+        }
         let t: Vec<u16> = self.link.encode_utf16().chain([0]).collect();
         if OpenClipboard(Some(self.win)).is_err() {
             return;
@@ -1049,7 +1148,7 @@ impl App {
         c.text(title, Font::Title, TEXT, [56.0, 50.0, 300.0, 35.0], Align::Left);
         let rows = match self.page {
             Page::Sources => return,
-            Page::Settings => 5,
+            Page::Settings => 6,
             _ => (self.count() - self.first).min(ITEMS),
         };
         let (top, step) = (LIST as f32, self.row() as f32);
@@ -1251,6 +1350,56 @@ impl App {
     }
 }
 
+/// Menu du clic droit sur l'icone pres de l'horloge.
+unsafe fn tray_menu(win: HWND) {
+    const OPEN: usize = 1;
+    const QUIT: usize = 2;
+    let Ok(m) = CreatePopupMenu() else { return };
+    let add = |id: usize, t: &str| {
+        let _ = AppendMenuW(m, MF_STRING, id, &HSTRING::from(t));
+    };
+    add(OPEN, tr("Ouvrir Plume", "Open Plume"));
+    if let Some(Some(paused)) = peek(|a| a.share.as_ref().map(|s| s.sh.paused.load(Relaxed))) {
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        add(ID_COPY, tr("Copier le lien", "Copy link"));
+        add(ID_PAUSE, if paused { tr("Reprendre", "Resume") } else { tr("Mettre en pause", "Pause") });
+        add(ID_GO, tr("Arrêter le partage", "Stop sharing"));
+    }
+    let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+    add(QUIT, tr("Quitter", "Quit"));
+    let _ = SetMenuDefaultItem(m, OPEN as u32, 0);
+    let mut p = POINT::default();
+    let _ = GetCursorPos(&mut p);
+    // Sans cela, le menu resterait affiche apres un clic ailleurs.
+    let _ = SetForegroundWindow(win);
+    let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, win, None).0 as usize;
+    let _ = DestroyMenu(m);
+    let (msg, id) = match id {
+        0 => return,
+        OPEN => (WM_OPEN, 0),
+        QUIT => (WM_LEAVE, 0),
+        id => (WM_COMMAND, id),
+    };
+    let _ = PostMessageW(Some(win), msg, WPARAM(id), LPARAM(0));
+}
+
+/// Menus sombres, comme le reste (fonction non documentee de Windows, absente : menu clair).
+unsafe fn dark_menus() {
+    let Ok(dll) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FORCE_DARK: i32 = 2;
+    if let Some(f) = GetProcAddress(dll, windows::core::PCSTR(SET_PREFERRED_APP_MODE as _)) {
+        let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+        f(FORCE_DARK);
+    }
+}
+
+/// Message de l'Explorateur quand il redemarre : les icones sont a reposer.
+unsafe fn taskbar_created() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")))
+}
+
 unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // try_borrow : SendMessage peut rappeler cette fonction pendant un traitement.
     let with = |f: &mut dyn FnMut(&mut App)| {
@@ -1292,7 +1441,7 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 }
                 (id, BN_CLICKED) => with(&mut |a| a.click(id)),
                 // Deuxieme clic rapide : compte aussi pour les interrupteurs et les fleches.
-                (ID_NET | ID_BOOST | ID_CURSOR | ID_NOTIFY | ID_LANG | ID_PREV | ID_NEXT | ID_PAUSE | ID_MUTE, BN_DBLCLK) => {
+                (ID_NET | ID_BOOST | ID_CURSOR | ID_NOTIFY | ID_TRAY | ID_LANG | ID_PREV | ID_NEXT | ID_PAUSE | ID_MUTE, BN_DBLCLK) => {
                     with(&mut |a| a.click(id))
                 }
                 _ => {}
@@ -1323,6 +1472,38 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 T_ANIM => with(&mut |a| a.fade_tick()),
                 _ => with(&mut |a| a.tick()),
             }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let mut docked = false;
+            with(&mut |a| docked = a.dock());
+            if !docked {
+                let _ = DestroyWindow(win);
+            }
+            LRESULT(0)
+        }
+        WM_LEAVE => {
+            let _ = DestroyWindow(win);
+            LRESULT(0)
+        }
+        WM_OPEN => {
+            with(&mut |a| a.open());
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            match lp.0 as u32 {
+                WM_LBUTTONUP | NIN_BALLOONUSERCLICK => with(&mut |a| a.open()),
+                WM_RBUTTONUP => tray_menu(win),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        m if m == taskbar_created() => {
+            with(&mut |a| {
+                if a.docked {
+                    a.tray(NIM_ADD, "");
+                }
+            });
             LRESULT(0)
         }
         WM_UPDATED => {
@@ -1367,6 +1548,9 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_DESTROY => {
             with(&mut |a| {
+                if a.docked {
+                    a.tray(NIM_DELETE, "");
+                }
                 a.drop_previews();
                 a.share = None; // referme proprement le port de la box
             });
@@ -1385,6 +1569,8 @@ unsafe fn already_open() -> bool {
         return false;
     }
     let Ok(h) = FindWindowW(w!("Plume"), None) else { return false };
+    let _ = AllowSetForegroundWindow(ASFW_ANY);
+    SendMessageTimeoutW(h, WM_OPEN, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None);
     if IsIconic(h).as_bool() {
         let _ = ShowWindow(h, SW_RESTORE);
     }
@@ -1397,6 +1583,7 @@ pub fn run() {
         if already_open() {
             return;
         }
+        dark_menus();
         let inst = GetModuleHandleW(None).unwrap_or_default();
         let class = w!("Plume");
         let wc = WNDCLASSW {
@@ -1438,10 +1625,13 @@ pub fn run() {
         });
         SetTimer(Some(win), T_PREVIEW, 2000, None);
 
-        std::thread::spawn(move || {
+        // Range pres de l'horloge, Plume peut rester ouvert des jours : il reverifie de temps en temps.
+        std::thread::spawn(move || loop {
             if update::check(&exe).is_some() {
                 let _ = PostMessageW(Some(HWND(target as _)), WM_UPDATED, WPARAM(0), LPARAM(0));
+                return;
             }
+            std::thread::sleep(std::time::Duration::from_secs(12 * 3600));
         });
 
         let mut m = MSG::default();

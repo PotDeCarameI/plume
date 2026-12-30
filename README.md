@@ -20,6 +20,8 @@ Ultra-light screen sharing for Windows. One `.exe` to share, any browser to watc
 
 While sharing: pause (`Ctrl` + `Shift` + `F9` from any application), mute, and change the source or the sound without changing the link. The interface follows the Windows language; you can switch it in the settings.
 
+Closing the window keeps Plume running next to the clock: click its icon to bring it back, right-click to quit. **Keep Plume running** in the settings turns this off.
+
 On a local network it just works. For remote viewers, choose one:
 
 - turn on **Reachable from the Internet**: Plume opens port 8787 (TCP and UDP) on the router through UPnP and closes it when you stop;

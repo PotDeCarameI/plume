@@ -20,6 +20,8 @@ Partage d'écran ultra léger pour Windows. Un seul `.exe` pour partager, un sim
 
 Pendant le partage : pause (`Ctrl` + `Maj` + `F9` depuis n'importe quelle application), coupure du son, et changement de source ou de son sans changer le lien. L'interface suit la langue de Windows ; elle se change dans les réglages.
 
+Fermer la fenêtre garde Plume ouvert près de l'horloge : un clic sur son icône le rouvre, un clic droit permet de le quitter. L'option **Garder Plume ouvert** des réglages désactive ce comportement.
+
 Réseau local : ça marche directement. À distance, au choix :
 
 - activer **Accessible par Internet** : Plume ouvre le port 8787 (TCP et UDP) sur la box par UPnP et le referme à l'arrêt ;
