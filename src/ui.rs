@@ -1,7 +1,9 @@
 //! Fenetre Win32 native, dessinee avec GDI+ (inclus dans Windows) : pas de webview, quelques Mo de RAM.
+use crate::audio::{self, Processes};
 use crate::engine::QUALITIES;
 use crate::gpu::Source;
 use crate::share::{Share, Shared};
+use crate::update;
 use std::cell::RefCell;
 use std::result::Result::Ok; // GDI+ exporte aussi une constante Ok
 use std::sync::atomic::Ordering::Relaxed;
@@ -221,10 +223,23 @@ const ID_NET: usize = 103;
 const ID_GO: usize = 104;
 const ID_LINK: usize = 105;
 const ID_COPY: usize = 106;
+const ID_SOUND: usize = 107;
+const ID_UPDATE: usize = 108;
+
+/// Une mise a jour vient d'etre installee.
+const WM_UPDATED: u32 = WM_APP + 1;
+
+#[derive(Clone, Copy, PartialEq)]
+enum SoundChoice {
+    /// L'application de la fenetre partagee.
+    Window,
+    App(u32),
+    None,
+}
 
 const WIDTH: i32 = 440;
-const HEIGHT_IDLE: i32 = 396;
-const HEIGHT_LIVE: i32 = 560;
+const HEIGHT_IDLE: i32 = 462;
+const HEIGHT_LIVE: i32 = 626;
 
 /// Ce que montre la fenetre ; on ne redessine que si quelque chose a change.
 #[derive(PartialEq, Clone, Default)]
@@ -246,11 +261,16 @@ struct App {
     dpi: u32,
     src: HWND,
     qual: HWND,
+    sound: HWND,
+    sounds: Vec<(String, SoundChoice)>,
+    update: HWND,
+    updated: bool,
+    exe: std::path::PathBuf,
     net: HWND,
     go: HWND,
     link: HWND,
     copy: HWND,
-    labels: [HWND; 2],
+    labels: [HWND; 3],
     font: HFONT,
     small: HFONT,
     bold: HFONT,
@@ -339,6 +359,8 @@ impl App {
         // pour que les lecteurs d'ecran les associent.
         let l0 = child(win, w!("STATIC"), "Quoi partager", 0, 0);
         let src = child(win, w!("COMBOBOX"), "", combo, ID_SRC);
+        let l2 = child(win, w!("STATIC"), "Son", 0, 0);
+        let sound = child(win, w!("COMBOBOX"), "", combo, ID_SOUND);
         let l1 = child(win, w!("STATIC"), "Qualité", 0, 0);
         let qual = child(win, w!("COMBOBOX"), "", combo, ID_QUAL);
         let app = Self {
@@ -351,7 +373,12 @@ impl App {
             dpi: 96,
             src,
             qual,
-            labels: [l0, l1],
+            labels: [l0, l1, l2],
+            sound,
+            sounds: Vec::new(),
+            update: child(win, w!("BUTTON"), "Mise à jour prête", button, ID_UPDATE),
+            updated: false,
+            exe: std::env::current_exe().unwrap_or_default(),
             net: child(win, w!("BUTTON"), "Accessible par Internet : non", button, ID_NET),
             go: child(win, w!("BUTTON"), "Partager", button, ID_GO),
             link: child(win, w!("EDIT"), "", tab | (ES_READONLY | ES_AUTOHSCROLL) as u32, ID_LINK),
@@ -385,19 +412,22 @@ impl App {
             SendMessageW(h, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
             let _ = MoveWindow(h, s(x), s(y), s(w), s(hh), true);
         };
-        for c in [self.src, self.qual] {
+        for c in [self.src, self.qual, self.sound] {
             SendMessageW(c, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), None);
             SendMessageW(c, CB_SETITEMHEIGHT, Some(WPARAM(usize::MAX)), Some(LPARAM(s(26) as isize)));
             SendMessageW(c, CB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(s(24) as isize)));
         }
         place(self.labels[0], self.small, 32, 76, 376, 18);
         place(self.src, self.font, 32, 96, 376, 400);
-        place(self.labels[1], self.small, 32, 142, 376, 18);
-        place(self.qual, self.font, 32, 162, 376, 300);
-        place(self.net, self.font, 28, 208, 384, 50);
-        place(self.go, self.bold, 16, 286, 408, 46);
-        place(self.link, self.font, 42, 387, 250, 20);
-        place(self.copy, self.bold, 312, 378, 96, 38);
+        place(self.labels[2], self.small, 32, 142, 376, 18);
+        place(self.sound, self.font, 32, 162, 376, 400);
+        place(self.labels[1], self.small, 32, 208, 376, 18);
+        place(self.qual, self.font, 32, 228, 376, 300);
+        place(self.net, self.font, 28, 274, 384, 50);
+        place(self.go, self.bold, 16, 352, 408, 46);
+        place(self.link, self.font, 42, 453, 250, 20);
+        place(self.copy, self.bold, 312, 444, 96, 38);
+        place(self.update, self.small, 176, 13, 140, 30);
         for f in old {
             if !f.is_invalid() {
                 let _ = DeleteObject(f.into());
@@ -424,6 +454,7 @@ impl App {
             let _ = DrawIconEx(c.dc, px(16), px(14), HICON(i.0), px(28), px(28), 0, None, DI_NORMAL);
         }
         c.text("Plume", self.big, TEXT, 54, 12, 160, 32, DT_LEFT);
+        c.text(&format!("v{}", update::version()), self.small, DIM, 118, 17, 56, 26, DT_LEFT);
         let (state, dot) = match (v.on, v.viewers) {
             (false, _) => ("Hors ligne", DIM),
             (true, 0) => ("En attente", ACCENT),
@@ -433,20 +464,20 @@ impl App {
         c.dot(336.0, 24.0, 8.0, dot);
         c.text(state, self.small, TEXT, 351, 15, 70, 26, DT_LEFT);
 
-        c.round(16.0, 60.0, 408.0, 210.0, 10.0, CARD, None);
+        c.round(16.0, 60.0, 408.0, 276.0, 10.0, CARD, None);
         if !v.on {
-            return c.text(&v.note, self.small, DIM, 16, 346, 408, 24, DT_CENTER);
+            return c.text(&v.note, self.small, DIM, 16, 412, 408, 24, DT_CENTER);
         }
-        c.round(16.0, 348.0, 408.0, 196.0, 10.0, CARD, None);
-        c.text("Lien à envoyer", self.small, DIM, 32, 354, 376, 20, DT_LEFT);
-        c.round(32.0, 378.0, 272.0, 38.0, 6.0, FIELD, None);
+        c.round(16.0, 414.0, 408.0, 196.0, 10.0, CARD, None);
+        c.text("Lien à envoyer", self.small, DIM, 32, 420, 376, 20, DT_LEFT);
+        c.round(32.0, 444.0, 272.0, 38.0, 6.0, FIELD, None);
         for (i, name) in ["Spectateurs", "Images/s", "Mbit/s", "CPU"].iter().enumerate() {
             let x = 32 + 96 * i as i32;
-            c.text(&v.stats[i], self.big, TEXT, x, 430, 94, 28, DT_LEFT);
-            c.text(name, self.small, DIM, x, 456, 94, 18, DT_LEFT);
+            c.text(&v.stats[i], self.big, TEXT, x, 496, 94, 28, DT_LEFT);
+            c.text(name, self.small, DIM, x, 522, 94, 18, DT_LEFT);
         }
-        c.text(&v.note, self.small, TEXT, 32, 488, 376, 20, DT_LEFT);
-        c.text(&v.detail, self.small, DIM, 32, 510, 376, 20, DT_LEFT);
+        c.text(&v.note, self.small, TEXT, 32, 554, 376, 20, DT_LEFT);
+        c.text(&v.detail, self.small, DIM, 32, 576, 376, 20, DT_LEFT);
     }
 
     unsafe fn paint_button(&self, d: &DRAWITEMSTRUCT, c: &Canvas) {
@@ -459,7 +490,7 @@ impl App {
         let mut t = [0u16; 64];
         let n = GetWindowTextW(h, &mut t) as usize;
         let label = String::from_utf16_lossy(&t[..n]);
-        fill(c.dc, &d.rcItem, if h == self.go { BG } else { CARD });
+        fill(c.dc, &d.rcItem, if h == self.go || h == self.update { BG } else { CARD });
         if h == self.net {
             c.round(1.0, 1.0, w - 2.0, ht - 2.0, 8.0, if hot { 0x252a32 } else { CARD }, ring);
             c.text("Accessible par Internet", self.font, if off { DIM } else { TEXT }, 6, 5, 300, 20, DT_LEFT);
@@ -473,6 +504,10 @@ impl App {
             c.round(w - 48.0, 14.0, 40.0, 22.0, 11.0, track, None);
             c.dot(w - if on { 25.0 } else { 45.0 }, 17.0, 16.0, if on { INK } else { TEXT });
             return;
+        }
+        if h == self.update {
+            c.round(1.0, 1.0, w - 2.0, ht - 2.0, 14.0, if hot { HOVER } else { FIELD }, ring);
+            return c.text(&label, self.small, ACCENT, 0, 0, w as i32, ht as i32 - 1, DT_CENTER);
         }
         let stop = h == self.go && self.share.is_some();
         let (bg, fg) = match (h == self.go, stop) {
@@ -512,16 +547,70 @@ impl App {
         }
         let i = self.list.iter().position(|x| Some(x.1) == keep).unwrap_or(0);
         SendMessageW(self.src, CB_SETCURSEL, Some(WPARAM(i)), None);
+        self.refresh_sound(false);
+    }
+
+    /// Propose le son de la fenetre choisie, puis celui des autres applications.
+    /// Jamais "tout le PC" : les conversations vocales s'y retrouveraient.
+    unsafe fn refresh_sound(&mut self, reset: bool) {
+        let at = |h| SendMessageW(h, CB_GETCURSEL, None, None).0.max(0) as usize;
+        let keep = self.sounds.get(at(self.sound)).map(|x| x.1).filter(|k| !reset || matches!(k, SoundChoice::App(_)));
+        let src = self.list.get(at(self.src)).map(|x| x.1);
+        let procs = Processes::snapshot();
+        let mut v = Vec::new();
+        if let Some(Source::Window(h)) = src {
+            let name = procs.name(audio::window_pid(h, &procs));
+            v.push((format!("Fenêtre partagée : {name}"), SoundChoice::Window));
+        }
+        v.push(("Aucun son".into(), SoundChoice::None));
+        let mut pids = audio::sessions(&procs);
+        for (_, s) in &self.list {
+            if let Source::Window(h) = s {
+                let p = audio::window_pid(*h, &procs);
+                if !pids.contains(&p) {
+                    pids.push(p);
+                }
+            }
+        }
+        let mut apps: Vec<_> = pids.into_iter().map(|p| (procs.name(p), SoundChoice::App(p))).collect();
+        apps.retain(|a| !a.0.is_empty());
+        apps.sort_by_key(|a| a.0.to_lowercase());
+        v.extend(apps);
+        self.sounds = v;
+        SendMessageW(self.sound, CB_RESETCONTENT, None, None);
+        for (n, _) in &self.sounds {
+            SendMessageW(self.sound, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(n.as_str()).as_ptr() as isize)));
+        }
+        let i = self.sounds.iter().position(|x| Some(x.1) == keep).unwrap_or(0);
+        SendMessageW(self.sound, CB_SETCURSEL, Some(WPARAM(i)), None);
+    }
+
+    unsafe fn sound_pid(&self, src: Source) -> Option<u32> {
+        let i = SendMessageW(self.sound, CB_GETCURSEL, None, None).0.max(0) as usize;
+        match (self.sounds.get(i)?.1, src) {
+            (SoundChoice::App(p), _) => Some(p),
+            (SoundChoice::Window, Source::Window(h)) => Some(audio::window_pid(h, &Processes::snapshot())),
+            _ => None,
+        }
+    }
+
+    /// Relance Plume dans la version qui vient d'etre installee.
+    unsafe fn restart(&mut self, win: HWND) {
+        if self.share.is_none() && std::process::Command::new(&self.exe).spawn().is_ok() {
+            let _ = PostMessageW(Some(win), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
     }
 
     unsafe fn sync(&mut self, win: HWND) {
         let on = self.share.is_some();
-        for h in [self.src, self.qual, self.net] {
+        for h in [self.src, self.qual, self.sound, self.net] {
             let _ = EnableWindow(h, !on);
         }
         for h in [self.link, self.copy] {
             let _ = ShowWindow(h, if on { SW_SHOW } else { SW_HIDE });
         }
+        // Jamais pendant un partage : relancer le couperait.
+        let _ = ShowWindow(self.update, if self.updated && !on { SW_SHOW } else { SW_HIDE });
         text(self.go, if on { "Arrêter le partage" } else { "Partager" });
         self.resize(win);
     }
@@ -542,7 +631,7 @@ impl App {
         let (Some(src), q) = (self.list.get(sel(self.src)).map(|x| x.1), QUALITIES[sel(self.qual).min(3)]) else {
             return;
         };
-        match Share::start(src, q, self.internet) {
+        match Share::start(src, q, self.internet, self.sound_pid(src)) {
             Ok(s) => {
                 self.share = Some(s);
                 self.meter = Meter::new();
@@ -576,6 +665,7 @@ impl App {
         let viewers = s.sh.viewers.load(Relaxed);
         let internet = s.sh.internet.lock().unwrap().clone();
         let info = s.sh.info.lock().unwrap().clone();
+        let sound_error = s.sh.sound_error.lock().unwrap().clone();
         let fr = |v: f64, unit: &str| format!("{v:.1}{unit}").replace('.', ",");
         let view = View {
             on: true,
@@ -587,6 +677,7 @@ impl App {
                 _ => internet,
             },
             detail: match viewers {
+                _ if !sound_error.is_empty() => sound_error,
                 0 => "Il s'ouvre dans un navigateur, sans rien installer.".into(),
                 _ => format!("{info}, {:.0} Mo de mémoire", m.ram_mb),
             },
@@ -633,13 +724,16 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             let (id, code) = (wp.0 & 0xffff, (wp.0 >> 16) as u32);
             match (id, code) {
                 (ID_SRC, CBN_DROPDOWN) => with(&mut |a| a.refresh()),
+                (ID_SRC, CBN_SELCHANGE) => with(&mut |a| a.refresh_sound(true)),
+                (ID_SOUND, CBN_DROPDOWN) => with(&mut |a| a.refresh_sound(false)),
+                (ID_UPDATE, BN_CLICKED) => with(&mut |a| a.restart(win)),
                 (ID_NET, BN_CLICKED) => with(&mut |a| a.toggle_net()),
                 (ID_GO, BN_CLICKED) => with(&mut |a| a.toggle(win)),
                 (ID_COPY, BN_CLICKED) => with(&mut |a| a.copy_link(win)),
                 // Entree : active le bouton qui a le focus.
                 (1, _) => {
                     let f = GetFocus();
-                    if peek(|a| [a.net, a.go, a.copy].contains(&f)) == Some(true) {
+                    if peek(|a| [a.net, a.go, a.copy, a.update].contains(&f)) == Some(true) {
                         let _ = PostMessageW(Some(f), BM_CLICK, WPARAM(0), LPARAM(0));
                     }
                 }
@@ -654,6 +748,16 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             } else {
                 with(&mut |a| a.tick(win));
             }
+            LRESULT(0)
+        }
+        WM_UPDATED => {
+            with(&mut |a| {
+                a.updated = true;
+                a.sync(win);
+                if a.share.is_none() {
+                    a.idle(win, "Nouvelle version installée. Elle servira au prochain lancement.");
+                }
+            });
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -739,9 +843,16 @@ pub fn run() {
         app.sync(win);
         app.idle(win, "Choisis un écran ou une fenêtre, puis partage.");
         let go = app.go;
+        let (exe, target) = (app.exe.clone(), win.0 as isize);
         APP.with(|a| *a.borrow_mut() = Some(app));
         let _ = ShowWindow(win, SW_SHOW);
         let _ = InvalidateRect(Some(go), None, false);
+
+        std::thread::spawn(move || {
+            if update::check(&exe).is_some() {
+                let _ = PostMessageW(Some(HWND(target as _)), WM_UPDATED, WPARAM(0), LPARAM(0));
+            }
+        });
 
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {

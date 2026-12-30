@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
-use str0m::media::{Frequency, MediaTime, Mid, Pt};
+use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event as Ev, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use windows::Win32::Networking::WinSock::{WSAEventSelect, FD_READ, SOCKET, WSAEVENT};
@@ -27,6 +27,18 @@ pub struct Frame {
     pub data: Arc<[u8]>,
 }
 
+/// Paquet Opus de 20 ms.
+pub struct Sound {
+    pub at: Instant,
+    pub t48: u64,
+    pub data: Arc<[u8]>,
+}
+
+pub enum Media {
+    Image(Frame),
+    Sound(Sound),
+}
+
 /// Demande d'un navigateur : son offre SDP, et ou renvoyer la reponse.
 pub struct Join {
     pub offer: String,
@@ -39,6 +51,7 @@ pub struct Join {
 struct Peer {
     rtc: Rtc,
     video: Option<(Mid, Pt)>,
+    audio: Option<(Mid, Pt)>,
     connected: bool,
     started: bool,
     born: Instant,
@@ -74,6 +87,7 @@ fn join(offer: &str, port: u16, public: Option<SocketAddr>, lan: bool, max_kbps:
     let mut rtc = RtcConfig::new()
         .clear_codecs()
         .enable_h264(true)
+        .enable_opus(true, false)
         .set_ice_lite(true)
         .enable_bwe((!lan).then(|| Bitrate::kbps(START_KBPS.min(max_kbps) as u64)))
         .build(Instant::now());
@@ -100,6 +114,12 @@ impl Peer {
         match e {
             Ev::IceConnectionStateChange(IceConnectionState::Disconnected) => self.rtc.disconnect(),
             Ev::Connected => self.connected = true,
+            Ev::MediaAdded(m) if m.kind == MediaKind::Audio => {
+                self.audio = self.rtc.writer(m.mid).and_then(|w| {
+                    let p = w.payload_params().find(|p| p.spec().codec == Codec::Opus)?;
+                    Some((m.mid, p.pt()))
+                });
+            }
             Ev::MediaAdded(m) => {
                 self.video = self.rtc.writer(m.mid).and_then(|w| {
                     let h264 = |p: &&str0m::format::PayloadParams| {
@@ -153,7 +173,7 @@ impl Peer {
     }
 }
 
-pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Receiver<Join>, max_kbps: u32) {
+pub fn run(sock: UdpSocket, sh: Arc<Shared>, media: Receiver<Media>, joins: Receiver<Join>, max_kbps: u32) {
     let port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
     let (Ok(readable), Ok(timer)) = (Event::new(), Timer::new()) else { return };
     unsafe {
@@ -173,7 +193,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Rec
                 let public = *sh.public.lock().unwrap();
                 join(&j.offer, port, public, j.lan, max_kbps).map(|(rtc, answer)| {
                     let now = Instant::now();
-                    peers.push(Peer { rtc, video: None, connected: false, started: false, born: now, kbps: START_KBPS, lan: j.lan, next: now });
+                    peers.push(Peer { rtc, video: None, audio: None, connected: false, started: false, born: now, kbps: START_KBPS, lan: j.lan, next: now });
                     answer
                 })
             };
@@ -202,7 +222,21 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Rec
             }
         }
 
-        while let Ok(f) = frames.try_recv() {
+        while let Ok(m) = media.try_recv() {
+            let f = match m {
+                Media::Image(f) => f,
+                Media::Sound(s) => {
+                    for p in peers.iter_mut().filter(|p| p.connected) {
+                        let Some((mid, pt)) = p.audio else { continue };
+                        if let Some(w) = p.rtc.writer(mid) {
+                            let t = MediaTime::new(s.t48, Frequency::FORTY_EIGHT_KHZ);
+                            let _ = w.write(pt, s.at, t, s.data.clone());
+                        }
+                        p.input(Input::Timeout(Instant::now()), &sock, &sh);
+                    }
+                    continue;
+                }
+            };
             for p in peers.iter_mut().filter(|p| p.connected) {
                 let Some((mid, pt)) = p.video else { continue };
                 // Un decodeur ne peut demarrer que sur une image cle.
@@ -232,8 +266,9 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Rec
         peers.retain(|p| p.rtc.is_alive() && (p.connected || p.born.elapsed() < Duration::from_secs(20)));
 
         // Le debit suit le spectateur le moins bien connecte : on n'encode qu'une fois.
+        let sound = if sh.sound { crate::audio::KBPS } else { 0 };
         let watching = peers.iter().filter(|p| p.connected && p.video.is_some());
-        let est = watching.clone().map(|p| if p.lan { max_kbps } else { p.kbps * 9 / 10 }).min();
+        let est = watching.clone().map(|p| if p.lan { max_kbps } else { (p.kbps * 9 / 10).saturating_sub(sound) }).min();
         sh.target_kbps.store(est.unwrap_or(START_KBPS).clamp(300, max_kbps), Relaxed);
         let n = watching.count() as u32;
         let before = sh.viewers.swap(n, Relaxed);
@@ -242,6 +277,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Rec
         }
         if n != before {
             sh.engine_wake.set();
+            sh.audio_wake.set();
         }
 
         match peers.iter().map(|p| p.next).min() {
@@ -261,7 +297,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Rec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use str0m::media::{Direction, MediaKind};
+    use str0m::media::Direction;
 
     #[test]
     fn l_adresse_publique_est_annoncee_au_spectateur() {

@@ -15,48 +15,85 @@ video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
 @keyframes p{50%{opacity:.45}}
 @media(prefers-reduced-motion:reduce){#msg.wait svg{animation:none}}
 #bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:12px;align-items:center;padding:10px 14px;background:#15181de6;transition:opacity .2s}
+#bar button{display:grid;place-items:center;width:44px;height:44px;padding:0;flex:none}
+#bar button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#snd{display:flex;gap:10px;align-items:center}
+#snd[hidden],#vol[hidden],#on[hidden],svg[hidden]{display:none}
+#vol{width:110px;height:32px;margin:0;accent-color:#f2b45a;cursor:pointer}
+#on{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:#f2b45a;color:#1b1e24;font-weight:600;padding:12px 22px;border-radius:24px;box-shadow:0 4px 18px #0008}
+#on:hover{background:#ffc673}
+@media(max-width:560px){#vol{width:84px}#stats{font-size:12px}}
 #bar.off{opacity:0;pointer-events:none}
-#stats{flex:1;font-variant-numeric:tabular-nums;color:#b9c0ca}
+#stats{flex:1;min-width:0;font-variant-numeric:tabular-nums;color:#b9c0ca}
 button{font:inherit;color:inherit;background:#2a2f38;border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
 button:hover{background:#353b46}
-button:focus-visible{outline:2px solid #f2b45a;outline-offset:2px}
+button:focus-visible,input:focus-visible{outline:2px solid #f2b45a;outline-offset:2px}
 </style>
 </head>
 <body>
 <video id="v" autoplay muted playsinline></video>
 <div id="msg" class="wait" role="status"><div><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#f2b45a"/><path d="M49 13C31 13 19 23 18 40l-5 11 4 1 5-9c17 1 27-11 27-30Z" fill="#1b1e24"/><path d="M20 45C25 34 32 27 41 21" fill="none" stroke="#f2b45a" stroke-width="2.6" stroke-linecap="round"/></svg><div id="txt">Connexion au partage…</div></div></div>
-<div id="bar"><span id="stats"></span><button id="fs">Plein écran</button></div>
+<button id="on" hidden>Activer le son</button>
+<div id="bar"><div id="snd" hidden><button id="mute" title="Couper le son (M)" aria-label="Couper le son"><svg id="i1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/></svg><svg id="i0" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="m17 9.5 5 5m0-5-5 5"/></svg></button><input id="vol" type="range" min="0" max="100" aria-label="Volume"></div><span id="stats"></span><button id="fs" title="Plein écran (F)" aria-label="Plein écran"><svg id="f1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><svg id="f0" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button></div>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), key=location.hash.slice(1);
-let pc, timer, prev;
+let pc, timer, prev, sound=false;
+// Reglage du son, garde d'une visite a l'autre.
+let vol=.8, cut=false;
+try{const m=JSON.parse(localStorage.plume||'{}');if(m.vol>=0&&m.vol<=1)vol=m.vol;cut=!!m.cut}catch{}
+// Les iPhone ignorent le volume d'une page : seuls leurs boutons le reglent, on garde donc juste la coupure.
+v.volume=.5;const fixed=v.volume!==.5;$('vol').hidden=fixed;
+const icon=(id,on)=>$(id).toggleAttribute('hidden',!on);
+function showSound(){
+  const off=v.muted||(!fixed&&vol===0);
+  $('snd').hidden=!sound;$('vol').value=off?0:vol*100;icon('i1',!off);icon('i0',off);
+  $('mute').title=(off?'Remettre':'Couper')+' le son (M)';$('mute').setAttribute('aria-label',off?'Remettre le son':'Couper le son');
+  $('on').hidden=!(sound&&v.muted&&!cut&&v.videoWidth);
+}
+function setSound(c,n){
+  cut=c;if(n!==undefined)vol=n;if(!cut&&vol<.05)vol=n===undefined?.8:vol;
+  if(!fixed)v.volume=vol;v.muted=cut;showSound();
+  if(v.srcObject)v.play().catch(()=>{});
+  try{localStorage.plume=JSON.stringify({vol,cut})}catch{}
+}
+async function play(){
+  if(!fixed)v.volume=vol;v.muted=cut||!sound;
+  try{await v.play()}catch(x){
+    if(x.name!=='NotAllowedError')return;
+    // Un navigateur refuse souvent le son avant un premier clic : on demarre muet et on le propose.
+    v.muted=true;
+    try{await v.play()}catch(y){if(y.name==='NotAllowedError')say('Touche l’écran pour lancer la vidéo.')}
+  }
+  showSound();
+}
 const say=(t,wait)=>{$('txt').textContent=t;$('msg').hidden=!t;$('msg').classList.toggle('wait',!!wait)};
 function retry(t){say(t,true);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
 async function start(){
   clearTimeout(timer);prev=null;
   const p=pc=new RTCPeerConnection();
   const r=p.addTransceiver('video',{direction:'recvonly'}).receiver;
+  const ra=p.addTransceiver('audio',{direction:'recvonly'}).receiver;
   // Direct : aucune mise en tampon volontaire.
-  if('jitterBufferTarget' in r)r.jitterBufferTarget=0;
-  if('playoutDelayHint' in r)r.playoutDelayHint=0;
-  p.ontrack=e=>{
-    v.srcObject=new MediaStream([e.track]);
-    // Certains mobiles (economie de donnees ou d'energie) exigent un geste.
-    v.play().catch(x=>{if(x.name==='NotAllowedError')say('Touche l’écran pour lancer la vidéo.')});
-  };
+  for(const x of [r,ra]){if('jitterBufferTarget' in x)x.jitterBufferTarget=0;if('playoutDelayHint' in x)x.playoutDelayHint=0}
   p.onconnectionstatechange=()=>{if(p!==pc)return;if(p.connectionState==='connected'&&!v.videoWidth)say('Connecté, l’image arrive…',true);if(/failed|disconnected|closed/.test(p.connectionState))retry('Partage interrompu. Nouvel essai…')};
   timer=setTimeout(()=>{if(p===pc&&p.connectionState!=='connected')retry('La vidéo n’arrive pas : ton réseau ou celui du partageur bloque l’UDP. Nouvel essai…')},12000);
   try{
-    await p.setLocalDescription(await p.createOffer());
+    // Sans "stereo=1", les navigateurs decodent l'Opus en mono.
+    const o=await p.createOffer();
+    await p.setLocalDescription({type:'offer',sdp:o.sdp.replace(/useinbandfec=1/g,'useinbandfec=1;stereo=1')});
     if(!/H264/i.test(p.localDescription.sdp))return say('Ce navigateur ne lit pas le H.264. Essaie Chrome, Edge, Firefox ou Safari.');
     const res=await fetch('/offer',{method:'POST',headers:{'X-Key':key},body:p.localDescription.sdp});
     const txt=await res.text();
     if(p!==pc)return;
     if(res.status===403){clearTimeout(timer);p.close();return say(txt)}
     if(!res.ok)return retry(txt);
+    sound=res.headers.get('X-Sound')==='1';
     await p.setRemoteDescription({type:'answer',sdp:txt});
+    v.srcObject=new MediaStream(sound?[r.track,ra.track]:[r.track]);
+    play();
   }catch(e){if(p===pc)retry('Partage hors ligne. Nouvel essai…')}
 }
-v.onplaying=()=>say('');
+v.onplaying=()=>{say('');showSound()};v.onresize=showSound;
 setInterval(async()=>{
   if(!pc||document.hidden)return;
   let s,pair;(await pc.getStats()).forEach(x=>{if(x.type==='inbound-rtp'&&x.kind==='video')s=x;if(x.type==='candidate-pair'&&x.nominated)pair=x});
@@ -68,10 +105,16 @@ setInterval(async()=>{
   }
   prev=s;
 },1000);
-let hide;const wake=()=>{$('bar').classList.remove('off');document.body.style.cursor='';clearTimeout(hide);hide=setTimeout(()=>{$('bar').classList.add('off');document.body.style.cursor='none'},2500)};
+let hide;const wake=()=>{$('bar').classList.remove('off');document.body.style.cursor='';clearTimeout(hide);hide=setTimeout(()=>{if($('bar').matches(':hover,:focus-within:has(:focus-visible)'))return wake();$('bar').classList.add('off');document.body.style.cursor='none'},2500)};
 for(const e of['mousemove','touchstart','keydown'])addEventListener(e,wake);wake();
 const full=()=>document.fullscreenElement?document.exitFullscreen():(document.documentElement.requestFullscreen?document.documentElement.requestFullscreen():v.webkitEnterFullscreen());
 $('fs').onclick=full;v.ondblclick=full;
+const showFull=()=>{const on=!!document.fullscreenElement;icon('f1',!on);icon('f0',on);const t=on?'Quitter le plein écran':'Plein écran';$('fs').title=t+' (F)';$('fs').setAttribute('aria-label',t)};
+document.addEventListener('fullscreenchange',showFull);showFull();
+$('mute').onclick=()=>setSound(!(v.muted||(!fixed&&vol===0)));
+$('on').onclick=()=>setSound(false);
+$('vol').oninput=e=>setSound(e.target.value==='0',e.target.value/100);
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.repeat)return;const k=e.key.toLowerCase();if(k==='f')full();if(k==='m'&&sound)$('mute').click()});
 $('msg').onclick=()=>v.srcObject&&v.play().catch(()=>{});
 addEventListener('pagehide',()=>pc&&pc.close());
 key?start():say('Lien incomplet : redemande-le à la personne qui partage.');

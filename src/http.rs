@@ -106,8 +106,9 @@ fn handle(mut s: TcpStream, sh: &Shared, joins: &Sender<Join>) -> std::io::Resul
         s,
         "HTTP/1.1 {code}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
          Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob: mediastream:; frame-ancestors 'none'\r\n\
-         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
-        text.len()
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Sound: {}\r\nConnection: close\r\n\r\n",
+        text.len(),
+        sh.sound as u8
     )?;
     s.write_all(text.as_bytes())
 }

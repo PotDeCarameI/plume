@@ -2,7 +2,10 @@
 <style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style><canvas id="c"></canvas>
 <script>
 // Ligne du haut : 32 blocs noir/blanc = Date.now() en binaire. Dessous : 4 couleurs. Le reste bouge (sauf #fixe).
-const c=document.getElementById('c'),x=c.getContext('2d');let n=0;const still=location.hash==='#fixe';
+const c=document.getElementById('c'),x=c.getContext('2d');let n=0;
+// Son discret : 440 Hz a gauche, 1320 Hz a droite. #parasite : une "autre appli" a 3000 Hz.
+{const A=new AudioContext(),m=A.createChannelMerger(2),bad=location.hash==='#parasite';if(bad)document.title='Parasite';
+ (bad?[3000,3000]:[440,1320]).forEach((f,i)=>{const o=A.createOscillator(),g=A.createGain();o.frequency.value=f;g.gain.value=.004;o.connect(g).connect(m,0,i);o.start()});m.connect(A.destination)}const still=location.hash==='#fixe';
 function draw(){const W=c.width=innerWidth,H=c.height=innerHeight,b=W/32,h=H/8,t=Date.now()>>>0;
  for(let i=0;i<32;i++){x.fillStyle=(t>>>(31-i))&1?'#fff':'#000';x.fillRect(i*b,0,b+1,h)}
  ['#ff0000','#00ff00','#0000ff','#808080'].forEach((k,i)=>{x.fillStyle=k;x.fillRect(i*W/4,h,W/4+1,h)});

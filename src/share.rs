@@ -2,7 +2,7 @@
 use crate::engine::{self, Quality};
 use crate::gpu::Source;
 use crate::sync::Event;
-use crate::{http, net};
+use crate::{audio, http, net};
 use igd_next::PortMappingProtocol::{TCP, UDP};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -21,8 +21,12 @@ pub struct Shared {
     pub keyframe: AtomicBool,
     pub engine_wake: Event,
     pub net_wake: Event,
+    pub audio_wake: Event,
     pub frames: AtomicU64,
     pub bytes: AtomicU64,
+    /// Le partage a-t-il du son ?
+    pub sound: bool,
+    pub sound_error: Mutex<String>,
     pub key: String,
     pub info: Mutex<String>,
     pub public: Mutex<Option<SocketAddr>>,
@@ -42,6 +46,7 @@ impl Shared {
         self.stop.store(true, Relaxed);
         self.engine_wake.set();
         self.net_wake.set();
+        self.audio_wake.set();
     }
 }
 
@@ -73,7 +78,8 @@ fn bind() -> Result<(TcpListener, UdpSocket, u16), String> {
 }
 
 impl Share {
-    pub fn start(src: Source, q: Quality, internet: bool) -> Result<Self, String> {
+    /// `sound` : processus dont on partage le son.
+    pub fn start(src: Source, q: Quality, internet: bool, sound: Option<u32>) -> Result<Self, String> {
         let ev = || Event::new().map_err(|e| e.message());
         let (tcp, udp, port) = bind()?;
         let sh = Arc::new(Shared {
@@ -83,6 +89,9 @@ impl Share {
             keyframe: AtomicBool::new(false),
             engine_wake: ev()?,
             net_wake: ev()?,
+            audio_wake: ev()?,
+            sound: sound.is_some(),
+            sound_error: Mutex::default(),
             frames: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             key: random_key()?,
@@ -96,11 +105,16 @@ impl Share {
         let (ftx, frx) = channel();
         let (jtx, jrx) = channel();
         let (a, b, c) = (sh.clone(), sh.clone(), sh.clone());
+        let atx = ftx.clone();
         let mut threads = vec![
             spawn(move || engine::run(src, q, a, ftx)),
             spawn(move || net::run(udp, b, frx, jrx, q.kbps)),
             spawn(move || http::run(tcp, c, jtx)),
         ];
+        if let Some(pid) = sound {
+            let s = sh.clone();
+            threads.push(spawn(move || audio::run(pid, s, atx)));
+        }
         let mut upnp_stop = None;
         if internet {
             let (tx, rx) = channel();

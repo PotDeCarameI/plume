@@ -3,6 +3,7 @@
 macro_rules! log {
     ($($a:tt)*) => { if crate::verbose() { println!("log {}", format_args!($($a)*)); } };
 }
+mod audio;
 mod encoder;
 mod engine;
 mod gpu;
@@ -11,6 +12,7 @@ mod net;
 mod share;
 mod sync;
 mod ui;
+mod update;
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -30,7 +32,8 @@ fn main() {
     }
 }
 
-/// Mode sans fenetre : plume --console [--source N | --titre TEXTE] [--qualite 0-3] [--internet] [--duree S]
+/// Mode sans fenetre : plume --console [--source N | --titre TEXTE] [--qualite 0-3] [--internet] [--duree S] [--son]
+/// --son : partage aussi le son de l'application a qui appartient la fenetre.
 fn console(args: &[String]) {
     let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)?.parse::<usize>().ok());
     let sources = ui::sources();
@@ -44,7 +47,12 @@ fn console(args: &[String]) {
     };
     let Some((_, src)) = chosen else { return println!("source inconnue") };
     let Some(q) = engine::QUALITIES.get(opt("--qualite").unwrap_or(2)) else { return println!("qualite inconnue") };
-    let share = match share::Share::start(*src, *q, args.iter().any(|a| a == "--internet")) {
+    let procs = audio::Processes::snapshot();
+    let sound = match src {
+        gpu::Source::Window(h) if args.iter().any(|a| a == "--son") => Some(audio::window_pid(*h, &procs)),
+        _ => None,
+    };
+    let share = match share::Share::start(*src, *q, args.iter().any(|a| a == "--internet"), sound) {
         Ok(s) => s,
         Err(e) => return println!("erreur : {e}"),
     };
@@ -61,6 +69,7 @@ fn console(args: &[String]) {
         );
     }
     let error = share.sh.error.lock().unwrap().take();
+    println!("{}", share.sh.sound_error.lock().unwrap());
     if let Some(e) = error {
         println!("erreur : {e}");
     }

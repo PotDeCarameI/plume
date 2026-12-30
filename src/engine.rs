@@ -1,7 +1,7 @@
 //! Boucle capture -> encodage. Dort completement quand personne ne regarde.
 use crate::encoder::Encoder;
 use crate::gpu::{self, fit, Capture, Converter, Source};
-use crate::net::Frame;
+use crate::net::{Frame, Media};
 use crate::share::Shared;
 use crate::sync::{wait_any, Event, Timer};
 use std::sync::atomic::Ordering::Relaxed;
@@ -74,7 +74,7 @@ impl Backlog {
     }
 }
 
-pub fn run(src: Source, q: Quality, sh: Arc<Shared>, tx: Sender<Frame>) {
+pub fn run(src: Source, q: Quality, sh: Arc<Shared>, tx: Sender<Media>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_LITE);
@@ -117,7 +117,7 @@ fn open(size: (u32, u32), q: &Quality, kbps: u32, signal: &Arc<Event>) -> Result
 }
 
 /// Une session de diffusion : du premier spectateur arrive au dernier parti.
-fn stream(src: Source, q: &Quality, sh: &Shared, tx: &Sender<Frame>) -> Result<()> {
+fn stream(src: Source, q: &Quality, sh: &Shared, tx: &Sender<Media>) -> Result<()> {
     let t0 = Instant::now();
     let item = gpu::capture_item(src)?;
     let s = item.Size()?;
@@ -157,7 +157,11 @@ fn stream(src: Source, q: &Quality, sh: &Shared, tx: &Sender<Frame>) -> Result<(
             backlog.bits += data.len() as f64 * 8.0;
             sh.frames.fetch_add(1, Relaxed);
             sh.bytes.fetch_add(data.len() as u64, Relaxed);
-            let _ = tx.send(Frame { at: base + Duration::from_nanos(t.max(0) as u64 * 100), t90: t.max(0) as u64 * 9 / 1000, data: data.into() });
+            let _ = tx.send(Media::Image(Frame {
+                at: base + Duration::from_nanos(t.max(0) as u64 * 100),
+                t90: t.max(0) as u64 * 9 / 1000,
+                data: data.into(),
+            }));
             sh.net_wake.set();
         })?;
 
