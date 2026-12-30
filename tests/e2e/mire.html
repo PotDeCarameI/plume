@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Mire Plume</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style><canvas id="c"></canvas>
+<script>
+// Ligne du haut : 32 blocs noir/blanc = Date.now() en binaire. Dessous : 4 couleurs. Le reste bouge (sauf #fixe).
+const c=document.getElementById('c'),x=c.getContext('2d');let n=0;const still=location.hash==='#fixe';
+function draw(){const W=c.width=innerWidth,H=c.height=innerHeight,b=W/32,h=H/8,t=Date.now()>>>0;
+ for(let i=0;i<32;i++){x.fillStyle=(t>>>(31-i))&1?'#fff':'#000';x.fillRect(i*b,0,b+1,h)}
+ ['#ff0000','#00ff00','#0000ff','#808080'].forEach((k,i)=>{x.fillStyle=k;x.fillRect(i*W/4,h,W/4+1,h)});
+ for(let i=0;i<40;i++){x.fillStyle=`hsl(${i*9+n},80%,55%)`;x.fillRect((i*97+n*7)%W,2*h+(i*53)%(H-2*h-60),90,60)}
+ n++;if(!still)requestAnimationFrame(draw)}
+draw();if(still)onresize=draw;
+</script>

@@ -1,0 +1,124 @@
+//! Mini serveur HTTP : sert la page du spectateur et echange les descriptions WebRTC.
+use crate::net::Join;
+use crate::share::Shared;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const PAGE: &str = include_str!("viewer.html");
+const MAX_BODY: usize = 64 * 1024;
+
+pub fn run(l: TcpListener, sh: Arc<Shared>, joins: Sender<Join>) {
+    let busy = Arc::new(AtomicU32::new(0));
+    for s in l.incoming() {
+        if sh.stop.load(Relaxed) {
+            return;
+        }
+        let Ok(s) = s else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if busy.load(Relaxed) >= 16 {
+            continue; // connexion fermee aussitot
+        }
+        busy.fetch_add(1, Relaxed);
+        let (sh, joins, busy) = (sh.clone(), joins.clone(), busy.clone());
+        std::thread::spawn(move || {
+            let _ = handle(s, &sh, &joins);
+            busy.fetch_sub(1, Relaxed);
+        });
+    }
+}
+
+/// Lit entete + corps, avec limites de taille et de duree.
+fn read_request(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut d = Vec::new();
+    let mut b = [0u8; 4096];
+    let mut want: Option<(usize, usize)> = None;
+    loop {
+        if want.is_none() {
+            if let Some(i) = d.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&d[..i]);
+                let len = header(&head, "content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if len > MAX_BODY {
+                    return None;
+                }
+                want = Some((i, len));
+            } else if d.len() > 16 * 1024 {
+                return None;
+            }
+        }
+        if let Some((i, len)) = want {
+            if d.len() >= i + 4 + len {
+                let head = String::from_utf8_lossy(&d[..i]).into_owned();
+                return Some((head, d[i + 4..i + 4 + len].to_vec()));
+            }
+        }
+        let left = end.checked_duration_since(Instant::now())?;
+        s.set_read_timeout(Some(left.max(Duration::from_millis(1)))).ok()?;
+        match s.read(&mut b) {
+            Ok(n) if n > 0 => d.extend_from_slice(&b[..n]),
+            _ => return None,
+        }
+    }
+}
+
+fn is_lan(s: &TcpStream) -> bool {
+    // PLUME_WAN : traite tout le monde comme venant d'Internet (tests).
+    std::env::var_os("PLUME_WAN").is_none()
+        && s.peer_addr().is_ok_and(|a| matches!(a.ip(), std::net::IpAddr::V4(v) if v.is_private() || v.is_loopback()))
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+fn handle(mut s: TcpStream, sh: &Shared, joins: &Sender<Join>) -> std::io::Result<()> {
+    s.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let Some((head, body)) = read_request(&mut s) else { return Ok(()) };
+    let mut first = head.split_whitespace();
+    let (code, kind, text) = match (first.next(), first.next()) {
+        (Some("GET"), Some("/")) => ("200 OK", "text/html", PAGE.to_string()),
+        (Some("POST"), Some("/offer")) => {
+            if header(&head, "x-key") != Some(sh.key.as_str()) {
+                ("403 Forbidden", "text/plain", "Lien invalide ou partage terminé.".into())
+            } else {
+                let (tx, rx) = channel();
+                let _ = joins.send(Join { lan: is_lan(&s), offer: String::from_utf8_lossy(&body).into_owned(), reply: tx });
+                sh.net_wake.set();
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Ok(a)) => ("200 OK", "application/sdp", a),
+                    Ok(Err(e)) => ("400 Bad Request", "text/plain", e),
+                    Err(_) => ("503 Service Unavailable", "text/plain", "Partage indisponible.".into()),
+                }
+            }
+        }
+        _ => ("404 Not Found", "text/plain", "Introuvable".into()),
+    };
+    write!(
+        s,
+        "HTTP/1.1 {code}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob: mediastream:; frame-ancestors 'none'\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+        text.len()
+    )?;
+    s.write_all(text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header;
+    #[test]
+    fn entetes_insensibles_a_la_casse() {
+        let h = "POST /offer HTTP/1.1\r\nHost: x\r\nX-KEY:  abc ";
+        assert_eq!(header(h, "x-key"), Some("abc"));
+        assert_eq!(header(h, "absent"), None);
+    }
+}

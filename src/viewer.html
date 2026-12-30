@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plume</title>
+<style>
+html,body{margin:0;height:100%;background:#0d0f12;color:#e8eaed;font:15px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
+#msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px}
+#msg[hidden]{display:none}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:12px;align-items:center;padding:10px 14px;background:#0d0f12d9;transition:opacity .2s}
+#bar.off{opacity:0;pointer-events:none}
+#stats{flex:1;font-variant-numeric:tabular-nums;color:#b6bcc4}
+button{font:inherit;color:inherit;background:#262b32;border:0;border-radius:6px;padding:8px 14px;cursor:pointer}
+button:hover{background:#343b44}
+button:focus-visible{outline:2px solid #6cb6ff;outline-offset:2px}
+</style>
+</head>
+<body>
+<video id="v" autoplay muted playsinline></video>
+<div id="msg" role="status">Connexion…</div>
+<div id="bar"><span id="stats"></span><button id="fs">Plein écran</button></div>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), key=location.hash.slice(1);
+let pc, timer, prev;
+const say=t=>{$('msg').textContent=t;$('msg').hidden=!t};
+function retry(t){say(t);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
+async function start(){
+  clearTimeout(timer);prev=null;
+  const p=pc=new RTCPeerConnection();
+  const r=p.addTransceiver('video',{direction:'recvonly'}).receiver;
+  // Direct : aucune mise en tampon volontaire.
+  if('jitterBufferTarget' in r)r.jitterBufferTarget=0;
+  if('playoutDelayHint' in r)r.playoutDelayHint=0;
+  p.ontrack=e=>{v.srcObject=new MediaStream([e.track])};
+  p.onconnectionstatechange=()=>{if(p===pc&&/failed|disconnected|closed/.test(p.connectionState))retry('Partage interrompu. Nouvel essai…')};
+  timer=setTimeout(()=>{if(p===pc&&p.connectionState!=='connected')retry('Connexion vidéo impossible. Nouvel essai…')},12000);
+  try{
+    await p.setLocalDescription(await p.createOffer());
+    if(!/H264/i.test(p.localDescription.sdp))return say('Ce navigateur ne lit pas le H.264. Essaie Chrome, Edge, Firefox ou Safari.');
+    const res=await fetch('/offer',{method:'POST',headers:{'X-Key':key},body:p.localDescription.sdp});
+    const txt=await res.text();
+    if(p!==pc)return;
+    if(res.status===403){clearTimeout(timer);p.close();return say(txt)}
+    if(!res.ok)return retry(txt);
+    await p.setRemoteDescription({type:'answer',sdp:txt});
+  }catch(e){if(p===pc)retry('Partage hors ligne. Nouvel essai…')}
+}
+v.onplaying=()=>say('');
+setInterval(async()=>{
+  if(!pc||document.hidden)return;
+  let s,pair;(await pc.getStats()).forEach(x=>{if(x.type==='inbound-rtp'&&x.kind==='video')s=x;if(x.type==='candidate-pair'&&x.nominated)pair=x});
+  if(!s)return;
+  if(prev){
+    const dt=(s.timestamp-prev.timestamp)/1000;
+    const ips=Math.round(((s.framesDecoded||0)-(prev.framesDecoded||0))/dt), mb=(s.bytesReceived-prev.bytesReceived)*8/dt/1e6;
+    $('stats').textContent=`${s.frameWidth||0}×${s.frameHeight||0} · ${ips} images/s · ${mb.toFixed(1).replace('.',',')} Mbit/s`+(pair&&pair.currentRoundTripTime!=null?` · ping ${Math.round(pair.currentRoundTripTime*1000)} ms`:'');
+  }
+  prev=s;
+},1000);
+let hide;const wake=()=>{$('bar').classList.remove('off');document.body.style.cursor='';clearTimeout(hide);hide=setTimeout(()=>{$('bar').classList.add('off');document.body.style.cursor='none'},2500)};
+for(const e of['mousemove','touchstart','keydown'])addEventListener(e,wake);wake();
+const full=()=>document.fullscreenElement?document.exitFullscreen():(document.documentElement.requestFullscreen?document.documentElement.requestFullscreen():v.webkitEnterFullscreen());
+$('fs').onclick=full;v.ondblclick=full;
+addEventListener('pagehide',()=>pc&&pc.close());
+key?start():say('Lien incomplet : redemande-le à la personne qui partage.');
+</script>
+</body>
+</html>
