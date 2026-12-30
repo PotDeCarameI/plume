@@ -11,6 +11,17 @@ fn main() {
         coff[..2].copy_from_slice(&0x8664u16.to_le_bytes());
         std::fs::write(dir.join("default-manifest.o"), coff).unwrap();
         println!("cargo:rustc-link-arg=-B{}", dir.display());
+        // Icone de l'exe, compilee par windres (fourni avec MinGW).
+        let (rc, obj) = (dir.join("plume.rc"), dir.join("plume.o"));
+        let ico = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets/plume.ico");
+        std::fs::write(&rc, format!("1 ICON \"{}\"\n", ico.display().to_string().replace('\\', "/"))).unwrap();
+        let ok = std::process::Command::new("windres").arg(&rc).arg("-o").arg(&obj).status();
+        if ok.is_ok_and(|s| s.success()) {
+            println!("cargo:rustc-link-arg={}", obj.display());
+        } else {
+            println!("cargo:warning=windres introuvable : exe sans icone");
+        }
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/plume.ico");
 }

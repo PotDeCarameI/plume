@@ -28,6 +28,8 @@ pub struct Shared {
     pub public: Mutex<Option<SocketAddr>>,
     /// Etat de l'acces Internet, en clair pour l'utilisateur.
     pub internet: Mutex<String>,
+    /// Ouverture de la box en cours : le lien definitif n'est pas encore connu.
+    pub opening: AtomicBool,
     pub error: Mutex<Option<String>>,
 }
 
@@ -85,8 +87,10 @@ impl Share {
             bytes: AtomicU64::new(0),
             key: random_key()?,
             info: Mutex::default(),
-            public: Mutex::default(),
+            // PLUME_PUBLIC=ip:port : fausse adresse publique (tests).
+            public: Mutex::new(std::env::var("PLUME_PUBLIC").ok().and_then(|v| v.parse().ok())),
             internet: Mutex::default(),
+            opening: AtomicBool::new(internet),
             error: Mutex::default(),
         });
         let (ftx, frx) = channel();
@@ -144,16 +148,18 @@ fn is_public(ip: IpAddr) -> bool {
 
 /// Ouvre le port sur la box le temps du partage, puis le referme.
 fn upnp(sh: Arc<Shared>, port: u16, stop: std::sync::mpsc::Receiver<()>) {
-    let say = |s: String| *sh.internet.lock().unwrap() = s;
-    say("Internet : ouverture de la box…".into());
+    let say = |s: String| {
+        *sh.internet.lock().unwrap() = s;
+        sh.opening.store(false, Relaxed);
+    };
     let Some(ip) = net::local_ip_for(([8, 8, 8, 8], 53).into()) else {
-        return say("Internet : pas de connexion.".into());
+        return say("Pas de connexion Internet.".into());
     };
     let mut opt = igd_next::SearchOptions::default();
     opt.bind_addr = SocketAddr::new(ip, 0);
     opt.timeout = Some(Duration::from_secs(4));
     let Ok(gw) = igd_next::search_gateway(opt) else {
-        return say(format!("Internet : box sans UPnP. Redirige le port {port} (TCP et UDP) vers ce PC."));
+        return say(format!("Box sans UPnP : redirige le port {port} (TCP et UDP) vers ce PC."));
     };
     let local = SocketAddr::new(ip, port);
     let map = |lease: u32| {
@@ -167,15 +173,15 @@ fn upnp(sh: Arc<Shared>, port: u16, stop: std::sync::mpsc::Receiver<()>) {
     if map(lease).is_err() {
         lease = 0;
         if let Err(e) = map(0) {
-            return say(format!("Internet : la box a refusé ({e})."));
+            return say(format!("La box a refusé d'ouvrir le port ({e})."));
         }
     }
     match gw.get_external_ip() {
         Ok(ext) if is_public(ext) => {
             *sh.public.lock().unwrap() = Some(SocketAddr::new(ext, port));
-            say("Internet : ouvert, le lien marche partout.".into());
+            say("Le lien marche partout, même en 4G.".into());
         }
-        _ => say("Internet : ton opérateur partage ton IP (CGNAT). Utilise Tailscale.".into()),
+        _ => say("IP partagée par ton opérateur (CGNAT) : utilise Tailscale.".into()),
     }
     while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_secs(1500)) {
         if lease > 0 {

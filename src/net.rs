@@ -83,8 +83,10 @@ fn join(offer: &str, port: u16, public: Option<SocketAddr>, lan: bool, max_kbps:
             rtc.add_local_candidate(c);
         }
     }
-    if let (Some(p), Some(ip)) = (public, ips.first()) {
-        if let Ok(c) = Candidate::server_reflexive(p, SocketAddr::new(*ip, port), "udp") {
+    if let Some(p) = public {
+        // Annoncee comme "host" : en mode ice-lite, str0m rejette sans rien dire les candidats
+        // "srflx", et un spectateur distant ne recevrait que des adresses locales.
+        if let Ok(c) = Candidate::host(p, "udp") {
             rtc.add_local_candidate(c);
         }
     }
@@ -253,5 +255,25 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, frames: Receiver<Frame>, joins: Rec
     for p in peers.iter_mut() {
         let _ = p.rtc.close(); // previent les navigateurs tout de suite
         p.pump(&sock, &sh);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use str0m::media::{Direction, MediaKind};
+
+    #[test]
+    fn l_adresse_publique_est_annoncee_au_spectateur() {
+        str0m::crypto::from_feature_flags().install_process_default();
+        for lan in [false, true] {
+            let mut viewer = RtcConfig::new().build(Instant::now());
+            let mut api = viewer.sdp_api();
+            api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+            let (offer, _) = api.apply().unwrap();
+            let public = "82.64.1.1:8787".parse().unwrap();
+            let (_, answer) = join(&offer.to_sdp_string(), 8787, Some(public), lan, 8000).unwrap();
+            assert!(answer.contains("82.64.1.1 8787"), "{answer}");
+        }
     }
 }

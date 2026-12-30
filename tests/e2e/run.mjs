@@ -1,17 +1,17 @@
 // Test de bout en bout : mire -> plume.exe -> WebRTC -> Chrome headless.
 // node tests/e2e/run.mjs <plume.exe> [--fixe] [--qualite N] [--duree S] [--spectateurs N] [--lien KBPS[,KBPS2]]
-// --lien : simule un acces Internet limite (KBPS, puis KBPS2 a mi-parcours) via un relais UDP.
+// --lien : simule un spectateur distant (adresses locales injoignables, seule l'adresse publique passe) avec un acces limite (KBPS, puis KBPS2 a mi-parcours) via un relais UDP.
 import dgram from 'node:dgram';
 import net from 'node:net';
 import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {tmpdir,networkInterfaces} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 const a=process.argv.slice(2),opt=(n,d)=>a.includes(n)?a[a.indexOf(n)+1]:d;
 const here=dirname(fileURLToPath(import.meta.url)),sleep=t=>new Promise(r=>setTimeout(r,t));
 const chrome=process.env.CHROME||'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const fixe=a.includes('--fixe'),duree=+opt('--duree',15),nb=+opt('--spectateurs',1),kids=[],dirs=[];
+const RELAIS=9787,ip=Object.values(networkInterfaces()).flat().find(i=>i.family==='IPv4'&&!i.internal)?.address,fixe=a.includes('--fixe'),duree=+opt('--duree',15),nb=+opt('--spectateurs',1),kids=[],dirs=[];
 async function browser(url,headless){
   const dir=mkdtempSync(join(tmpdir(),'plume-e2e-'));dirs.push(dir);
   const k=spawn(chrome,[`--user-data-dir=${dir}`,'--no-first-run','--no-default-browser-check','--remote-debugging-pipe','--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--disable-features=CalculateNativeWinOcclusion',...(headless?['--headless=new','--window-size=1300,760']:['--window-size=1296,758','--window-position=40,40']),...(headless?[url]:[`--app=${url}`])],{stdio:['ignore','ignore','ignore','pipe','pipe']});
@@ -25,11 +25,11 @@ async function browser(url,headless){
   sessionId=(await send('Target.attachToTarget',{targetId:t.targetId,flatten:true})).sessionId;
   return async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
 }
-// Relais : TCP recopie en remplacant le port dans la reponse SDP, UDP bride avec file de 200 ms + 15 ms de delai.
+// Relais : TCP recopie en rendant les adresses locales de la reponse SDP injoignables, UDP bride avec file de 200 ms + 15 ms de delai.
 async function lien(url){
-  const u=new URL(url),P=+u.port,Q=9787,rates=opt('--lien').split(',').map(Number);let rate=rates[0];
+  const u=new URL(url),P=8787;u.port=P;const Q=RELAIS,rates=opt('--lien').split(',').map(Number);let rate=rates[0];
   if(rates[1])setTimeout(()=>{rate=rates[1]},duree*500);
-  net.createServer(c=>{const h=net.connect(P,u.hostname);c.on('error',()=>{});h.on('error',()=>{});c.pipe(h);h.on('data',d=>c.write(Buffer.from(d.toString('latin1').replaceAll(' '+P+' typ',' '+Q+' typ'),'latin1')));h.on('end',()=>c.end())}).listen(Q,'0.0.0.0');
+  net.createServer(c=>{const h=net.connect(P,u.hostname);c.on('error',()=>{});h.on('error',()=>{});c.pipe(h);h.on('data',d=>c.write(Buffer.from(d.toString('latin1').replaceAll(' '+P+' typ',' 1009 typ'),'latin1')));h.on('end',()=>c.end())}).listen(Q,'0.0.0.0');
   const up=dgram.createSocket('udp4'),down=dgram.createSocket('udp4');let peer,free=0;
   down.on('message',(m,r)=>{peer=r;setTimeout(()=>up.send(m,P,u.hostname),15)});
   up.on('message',m=>{const now=performance.now();if(free-now>200)return;free=Math.max(free,now)+m.length*8/rate;setTimeout(()=>peer&&down.send(m,peer.port,peer.address),free-now+15)});
@@ -49,9 +49,7 @@ const probe=`(async()=>{const k=document.createElement('canvas'),W=k.width=v.vid
 try{
   await browser(pathToFileURL(join(here,'mire.html')).href+(fixe?'#fixe':''),false);await sleep(1500);
   const exe=resolve(a[0]);
-  const list=await new Promise(r=>{let s='';const k=spawn(exe,['--console','--duree','0']);k.stdout.on('data',d=>s+=d);k.on('close',()=>r(s))});
-  const src=list.match(/source (\d+) : Mire Plume/)?.[1];if(!src)throw Error('mire introuvable\n'+list);
-  let log='';const host=spawn(exe,['--console','--source',src,'--qualite',opt('--qualite','2'),'--duree',String(duree+20)],{env:{...process.env,...(opt('--lien')?{PLUME_WAN:'1'}:{})}});kids.push(host);host.stdout.on('data',d=>log+=d);
+  let log='';const host=spawn(exe,['--console','--titre','Mire Plume','--qualite',opt('--qualite','2'),'--duree',String(duree+20)],{env:{...process.env,...(opt('--lien')?{PLUME_WAN:'1',PLUME_PUBLIC:`${ip}:${RELAIS}`}:{})}});kids.push(host);host.stdout.on('data',d=>log+=d);
   let url;for(let i=0;i<50&&!url;i++){await sleep(100);url=log.match(/lien (\S+)/)?.[1]}
   if(opt('--lien'))url=await lien(url);
   const v=await Promise.all(Array.from({length:nb},()=>browser(url,true)));

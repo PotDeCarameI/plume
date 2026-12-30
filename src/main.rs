@@ -30,14 +30,19 @@ fn main() {
     }
 }
 
-/// Mode sans fenetre : plume --console [--source N] [--qualite 0-3] [--internet] [--duree S]
+/// Mode sans fenetre : plume --console [--source N | --titre TEXTE] [--qualite 0-3] [--internet] [--duree S]
 fn console(args: &[String]) {
     let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)?.parse::<usize>().ok());
     let sources = ui::sources();
     for (i, (name, _)) in sources.iter().enumerate() {
         println!("source {i} : {name}");
     }
-    let Some((_, src)) = sources.get(opt("--source").unwrap_or(0)) else { return println!("source inconnue") };
+    let title = args.iter().position(|a| a == "--titre").and_then(|i| args.get(i + 1));
+    let chosen = match title {
+        Some(t) => sources.iter().find(|s| s.0.starts_with(t.as_str())),
+        None => sources.get(opt("--source").unwrap_or(0)),
+    };
+    let Some((_, src)) = chosen else { return println!("source inconnue") };
     let Some(q) = engine::QUALITIES.get(opt("--qualite").unwrap_or(2)) else { return println!("qualite inconnue") };
     let share = match share::Share::start(*src, *q, args.iter().any(|a| a == "--internet")) {
         Ok(s) => s,

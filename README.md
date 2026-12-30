@@ -38,6 +38,6 @@ Débit et images/s suivent la connexion Internet du spectateur le plus lent. Si 
     cargo build --release
     cargo test
     node tests/e2e/run.mjs target/release/plume.exe                     # latence, couleurs, fluidité
-    node tests/e2e/run.mjs target/release/plume.exe --lien 6000,1500    # chute de débit simulée
+    node tests/e2e/run.mjs target/release/plume.exe --lien 6000,1500    # spectateur distant, chute de débit
 
-Rust GNU + MinGW-w64 suffisent, sans Visual Studio. Sans fenêtre : `plume --console --source 0 --qualite 2` (`PLUME_LOG=1` pour le diagnostic).
+Rust GNU + MinGW-w64 suffisent (dont `windres` pour l'icône), sans Visual Studio. Sans fenêtre : `plume --console --source 0 --qualite 2` (`PLUME_LOG=1` pour le diagnostic).

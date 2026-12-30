@@ -5,27 +5,32 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Plume</title>
 <style>
-html,body{margin:0;height:100%;background:#0d0f12;color:#e8eaed;font:15px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+html,body{margin:0;height:100%;background:#15181d;color:#eceef1;font:15px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
 video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
 #msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px}
 #msg[hidden]{display:none}
-#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:12px;align-items:center;padding:10px 14px;background:#0d0f12d9;transition:opacity .2s}
+#msg svg{display:block;width:64px;margin:0 auto 20px}
+#msg.wait svg{animation:p 1.6s ease-in-out infinite}
+#txt{max-width:34ch;font-size:17px}
+@keyframes p{50%{opacity:.45}}
+@media(prefers-reduced-motion:reduce){#msg.wait svg{animation:none}}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:12px;align-items:center;padding:10px 14px;background:#15181de6;transition:opacity .2s}
 #bar.off{opacity:0;pointer-events:none}
-#stats{flex:1;font-variant-numeric:tabular-nums;color:#b6bcc4}
-button{font:inherit;color:inherit;background:#262b32;border:0;border-radius:6px;padding:8px 14px;cursor:pointer}
-button:hover{background:#343b44}
-button:focus-visible{outline:2px solid #6cb6ff;outline-offset:2px}
+#stats{flex:1;font-variant-numeric:tabular-nums;color:#b9c0ca}
+button{font:inherit;color:inherit;background:#2a2f38;border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
+button:hover{background:#353b46}
+button:focus-visible{outline:2px solid #f2b45a;outline-offset:2px}
 </style>
 </head>
 <body>
 <video id="v" autoplay muted playsinline></video>
-<div id="msg" role="status">Connexion…</div>
+<div id="msg" class="wait" role="status"><div><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#f2b45a"/><path d="M49 13C31 13 19 23 18 40l-5 11 4 1 5-9c17 1 27-11 27-30Z" fill="#1b1e24"/><path d="M20 45C25 34 32 27 41 21" fill="none" stroke="#f2b45a" stroke-width="2.6" stroke-linecap="round"/></svg><div id="txt">Connexion au partage…</div></div></div>
 <div id="bar"><span id="stats"></span><button id="fs">Plein écran</button></div>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), key=location.hash.slice(1);
 let pc, timer, prev;
-const say=t=>{$('msg').textContent=t;$('msg').hidden=!t};
-function retry(t){say(t);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
+const say=(t,wait)=>{$('txt').textContent=t;$('msg').hidden=!t;$('msg').classList.toggle('wait',!!wait)};
+function retry(t){say(t,true);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
 async function start(){
   clearTimeout(timer);prev=null;
   const p=pc=new RTCPeerConnection();
@@ -33,9 +38,13 @@ async function start(){
   // Direct : aucune mise en tampon volontaire.
   if('jitterBufferTarget' in r)r.jitterBufferTarget=0;
   if('playoutDelayHint' in r)r.playoutDelayHint=0;
-  p.ontrack=e=>{v.srcObject=new MediaStream([e.track])};
-  p.onconnectionstatechange=()=>{if(p===pc&&/failed|disconnected|closed/.test(p.connectionState))retry('Partage interrompu. Nouvel essai…')};
-  timer=setTimeout(()=>{if(p===pc&&p.connectionState!=='connected')retry('Connexion vidéo impossible. Nouvel essai…')},12000);
+  p.ontrack=e=>{
+    v.srcObject=new MediaStream([e.track]);
+    // Certains mobiles (economie de donnees ou d'energie) exigent un geste.
+    v.play().catch(x=>{if(x.name==='NotAllowedError')say('Touche l’écran pour lancer la vidéo.')});
+  };
+  p.onconnectionstatechange=()=>{if(p!==pc)return;if(p.connectionState==='connected'&&!v.videoWidth)say('Connecté, l’image arrive…',true);if(/failed|disconnected|closed/.test(p.connectionState))retry('Partage interrompu. Nouvel essai…')};
+  timer=setTimeout(()=>{if(p===pc&&p.connectionState!=='connected')retry('La vidéo n’arrive pas : ton réseau ou celui du partageur bloque l’UDP. Nouvel essai…')},12000);
   try{
     await p.setLocalDescription(await p.createOffer());
     if(!/H264/i.test(p.localDescription.sdp))return say('Ce navigateur ne lit pas le H.264. Essaie Chrome, Edge, Firefox ou Safari.');
@@ -63,6 +72,7 @@ let hide;const wake=()=>{$('bar').classList.remove('off');document.body.style.cu
 for(const e of['mousemove','touchstart','keydown'])addEventListener(e,wake);wake();
 const full=()=>document.fullscreenElement?document.exitFullscreen():(document.documentElement.requestFullscreen?document.documentElement.requestFullscreen():v.webkitEnterFullscreen());
 $('fs').onclick=full;v.ondblclick=full;
+$('msg').onclick=()=>v.srcObject&&v.play().catch(()=>{});
 addEventListener('pagehide',()=>pc&&pc.close());
 key?start():say('Lien incomplet : redemande-le à la personne qui partage.');
 </script>
