@@ -1,8 +1,16 @@
+<div align="center">
+
+<img src="assets/plume.svg" width="88" alt="Plume">
+
 # Plume
 
-[English](README.md)
-
 Partage d'écran ultra léger pour Windows. Un seul `.exe` pour partager, un simple navigateur pour regarder.
+
+[Télécharger](https://github.com/PotDeCarameI/plume/releases/latest) · [English](README.md)
+
+<img src="assets/screenshot.fr.png" width="820" alt="Plume avant et pendant un partage">
+
+</div>
 
 ## Utilisation
 
@@ -62,3 +70,7 @@ Débit et images/s suivent la connexion Internet du spectateur le plus lent. Si 
     node tests/e2e/run.mjs target/release/plume.exe --son               # stéréo, isolation des autres applis
 
 Rust GNU + MinGW-w64 (WinLibs, avec CMake et Ninja ; `CMAKE_GENERATOR=Ninja`) suffisent (dont `windres` pour l'icône), sans Visual Studio. Sans fenêtre : `plume --console --source 0 --qualite 2` (`PLUME_LOG=1` pour le diagnostic).
+
+## Crédits
+
+Police [Geist](https://github.com/vercel/geist-font) (OFL 1.1) et icônes [Lucide](https://lucide.dev) (ISC), licences dans `assets/`.

@@ -1,4 +1,4 @@
-//! Fenetre Win32 native, dessinee avec GDI+ (inclus dans Windows) : pas de webview, quelques Mo de RAM.
+//! Fenetre Win32 native, dessinee avec Direct2D (inclus dans Windows) : pas de webview, quelques Mo de RAM.
 use crate::audio::{self, Processes};
 use crate::draw::*;
 use crate::engine::QUALITIES;
@@ -14,7 +14,6 @@ use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
@@ -157,36 +156,16 @@ const WM_UPDATED: u32 = WM_APP + 1;
 const T_LIVE: usize = 1;
 const T_COPIED: usize = 2;
 const T_PREVIEW: usize = 3;
+const T_ANIM: usize = 4;
 const HOTKEY: i32 = 1;
 
 const WIDTH: i32 = 480;
-const HEIGHT: i32 = 604;
+const HEIGHT: i32 = 574;
+/// Haut des listes, sous le titre de la page.
+const LIST: i32 = 98;
 /// Hauteur de la barre de titre.
 const BAR: i32 = 44;
 const HISTORY: usize = 60;
-
-// Segoe Fluent Icons (Windows 11) et Segoe MDL2 Assets (Windows 10) partagent ces codes.
-const I_MIN: u16 = 0xe921;
-const I_CLOSE: u16 = 0xe8bb;
-const I_GEAR: u16 = 0xe713;
-const I_BACK: u16 = 0xe72b;
-const I_LEFT: u16 = 0xe76b;
-const I_RIGHT: u16 = 0xe76c;
-const I_SOUND: u16 = 0xe767;
-const I_MUTE: u16 = 0xe74f;
-const I_GLOBE: u16 = 0xe774;
-const I_COPY: u16 = 0xe8c8;
-const I_CHECK: u16 = 0xe73e;
-const I_PAUSE: u16 = 0xe769;
-const I_PLAY: u16 = 0xe768;
-const I_SCREEN: u16 = 0xe7f4;
-const I_VIDEO: u16 = 0xe714;
-const I_LANG: u16 = 0xe8c1;
-const I_MOUSE: u16 = 0xe962;
-const I_BELL: u16 = 0xea8f;
-const I_LINK: u16 = 0xe71b;
-const I_UPDATE: u16 = 0xe896;
-const I_APP: u16 = 0xecaa;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -212,7 +191,7 @@ enum Kind {
 #[derive(Clone, PartialEq, Debug)]
 struct Look {
     kind: Kind,
-    icon: u16,
+    icon: &'static str,
     label: String,
     detail: String,
     on: bool,
@@ -222,7 +201,7 @@ struct Look {
 }
 type Item = (usize, [i32; 4], Look);
 
-fn look(kind: Kind, icon: u16, label: &str) -> Look {
+fn look(kind: Kind, icon: &'static str, label: &str) -> Look {
     Look { kind, icon, label: label.into(), detail: String::new(), on: false, off: false, monitor: 0 }
 }
 impl Look {
@@ -312,11 +291,13 @@ struct App {
     shown: Vec<Item>,
     hover: HWND,
     dpi: u32,
-    fonts: Fonts,
+    /// Survol et interrupteur de chaque bouton, de 0 a 1, dans l'ordre de `kids`.
+    fades: Vec<[f32; 2]>,
+    fading: Option<Instant>,
     /// Miniatures vivantes des fenetres, composees par Windows sans copie.
     thumbs: Vec<isize>,
     /// Photos des ecrans.
-    shots: Vec<(isize, HBITMAP, i32, i32)>,
+    shots: Vec<Shot>,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -342,7 +323,7 @@ unsafe extern "system" fn button_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             if let Ok(mut a) = a.try_borrow_mut() {
                 if let Some(a) = a.as_mut().filter(|a| a.hover != to) {
                     a.hover = to;
-                    let _ = InvalidateRect(Some(h), None, false);
+                    a.animate();
                 }
             }
         })
@@ -384,7 +365,8 @@ impl App {
         });
         let set = Settings::load();
         i18n::set_english(set.english.unwrap_or_else(i18n::system_is_english));
-        let dpi = GetDpiForWindow(win);
+        // PLUME_DPI : essaie une autre echelle d'affichage (tests).
+        let dpi = std::env::var("PLUME_DPI").ok().and_then(|v| v.parse().ok()).unwrap_or(GetDpiForWindow(win));
         let mut app = Self {
             win,
             share: None,
@@ -410,7 +392,8 @@ impl App {
             shown: Vec::new(),
             hover: HWND::default(),
             dpi,
-            fonts: Fonts::new(dpi),
+            fades: vec![[0.0; 2]; ORDER.len()],
+            fading: None,
             thumbs: Vec::new(),
             shots: Vec::new(),
         };
@@ -446,82 +429,89 @@ impl App {
         }
     }
 
+    /// Hauteur d'une ligne de liste ; deux lignes de texte ou une seule.
+    fn row(&self) -> i32 {
+        if self.page == Page::Sounds { 46 } else { 58 }
+    }
+
     /// Tout ce qui est cliquable sur la page courante.
     fn wanted(&self) -> Vec<Item> {
         use Kind::*;
         let mut v: Vec<Item> = vec![
-            (ID_CLOSE, [WIDTH - 46, 0, 46, 40], look(Close, I_CLOSE, tr("Fermer", "Close"))),
-            (ID_MIN, [WIDTH - 92, 0, 46, 40], look(Bar, I_MIN, tr("Réduire", "Minimise"))),
+            (ID_CLOSE, [WIDTH - 46, 0, 46, 44], look(Close, icon::CLOSE, tr("Fermer", "Close"))),
+            (ID_MIN, [WIDTH - 92, 0, 46, 44], look(Bar, icon::MIN, tr("Réduire", "Minimise"))),
         ];
         if self.page != Page::Settings {
-            v.push((ID_GEAR, [WIDTH - 138, 0, 46, 40], look(Bar, I_GEAR, tr("Réglages", "Settings"))));
+            v.push((ID_GEAR, [WIDTH - 138, 0, 46, 44], look(Bar, icon::GEAR, tr("Réglages", "Settings"))));
         }
         // Jamais pendant un partage : relancer le couperait.
         if self.updated && self.share.is_none() {
-            v.push((ID_UPDATE, [WIDTH - 296, 7, 150, 28], look(Pill, I_UPDATE, tr("Mise à jour prête", "Update ready"))));
+            v.push((ID_UPDATE, [WIDTH - 288, 8, 146, 28], look(Pill, icon::CHECK, tr("Mise à jour prête", "Update ready"))));
         }
         if self.page != Page::Home {
-            v.push((ID_BACK, [12, 50, 40, 36], look(Round, I_BACK, tr("Retour", "Back"))));
+            v.push((ID_BACK, [12, 50, 36, 36], look(Round, icon::BACK, tr("Retour", "Back"))));
         }
         let n = self.per_page();
         if self.count() > n {
-            v.push((ID_PREV, [WIDTH - 96, 50, 40, 36], look(Round, I_LEFT, tr("Page précédente", "Previous page")).off(self.first == 0)));
+            v.push((ID_PREV, [WIDTH - 88, 50, 36, 36], look(Round, icon::LEFT, tr("Page précédente", "Previous page")).off(self.first == 0)));
             let last = self.first + n >= self.count();
-            v.push((ID_NEXT, [WIDTH - 54, 50, 40, 36], look(Round, I_RIGHT, tr("Page suivante", "Next page")).off(last)));
+            v.push((ID_NEXT, [WIDTH - 50, 50, 36, 36], look(Round, icon::RIGHT, tr("Page suivante", "Next page")).off(last)));
         }
-        let row = |i: usize| [20, 100 + 58 * i as i32, 440, 54];
+        let row = |i: usize| [16, LIST + self.row() * i as i32, 448, self.row()];
         match self.page {
             Page::Home => match &self.share {
                 None => {
                     let (name, src) = self.src.clone().unwrap_or((tr("Rien à partager", "Nothing to share").into(), Source::Window(0)));
-                    let mut tile = look(Tile, if matches!(src, Source::Monitor(_)) { I_SCREEN } else { I_APP }, &name);
+                    let mut tile = look(Tile, if matches!(src, Source::Monitor(_)) { icon::SCREEN } else { icon::APP }, &name);
                     tile.detail = tr("Changer", "Change").into();
                     if let Source::Monitor(m) = src {
                         tile.monitor = m;
                     }
                     let sound = self.sounds.iter().find(|s| s.1 == self.sound).map_or("", |s| s.0.as_str());
+                    // Sur l'accueil, la fenetre est juste au-dessus : son nom suffit.
+                    let sound = sound.split_once(" : ").or(sound.split_once(": ")).map_or(sound, |s| s.1);
                     let mute = self.sound == SoundChoice::None;
                     v.extend([
-                        (ID_SRC, [16, 50, 448, 250], tile),
-                        (ID_SOUND, [20, 316, 440, 54], look(Row, if mute { I_MUTE } else { I_SOUND }, tr("Son", "Sound")).detail(sound)),
-                        (ID_QUAL, [20, 372, 440, 54], look(Row, I_VIDEO, tr("Qualité", "Quality")).detail(QUALITIES[self.set.quality].label())),
-                        (ID_NET, [20, 428, 440, 54], look(Switch, I_GLOBE, tr("Accessible par Internet", "Reachable from the Internet"))
+                        (ID_SRC, [16, 50, 448, 252], tile),
+                        (ID_SOUND, [16, 314, 448, 46], look(Row, if mute { icon::MUTE } else { icon::SOUND }, tr("Son", "Sound")).detail(sound)),
+                        (ID_QUAL, [16, 360, 448, 46], look(Row, icon::QUALITY, tr("Qualité", "Quality")).detail(QUALITIES[self.set.quality].label())),
+                        (ID_NET, [16, 406, 448, 56], look(Switch, icon::GLOBE, tr("Accessible par Internet", "Reachable from the Internet"))
                             .detail(tr("Ouvre un port sur la box pendant le partage", "Opens a port on your router while sharing"))
                             .on(self.set.internet)),
-                        (ID_GO, [16, 500, 448, 50], look(Primary, 0, tr("Partager", "Start sharing"))),
+                        (ID_GO, [16, 476, 448, 44], look(Primary, "", tr("Partager", "Start sharing"))),
                     ]);
                 }
                 Some(s) => {
                     let (paused, muted) = (s.sh.paused.load(Relaxed), s.sh.muted.load(Relaxed));
                     let silent = s.sh.sound_pid.load(Relaxed) == 0;
-                    let copy = if self.copied { (I_CHECK, tr("Copié", "Copied")) } else { (I_COPY, tr("Copier le lien", "Copy link")) };
-                    let at = |i: i32| [16 + 114 * i, 432, 106, 66];
+                    let copy = if self.copied { (icon::CHECK, tr("Copié", "Copied")) } else { (icon::COPY, tr("Copier", "Copy")) };
+                    let at = |i: i32| [16 + 112 * i, 428, 112, 60];
                     v.extend([
-                        (ID_COPY, [32, 368, 190, 40], look(Primary, copy.0, copy.1).off(self.link.is_empty())),
-                        (ID_PAUSE, at(0), look(Control, if paused { I_PLAY } else { I_PAUSE }, if paused { tr("Reprendre", "Resume") } else { "Pause" }).on(paused)),
-                        (ID_MUTE, at(1), look(Control, if muted { I_MUTE } else { I_SOUND }, if muted { tr("Remettre", "Unmute") } else { tr("Couper", "Mute") })
+                        (ID_COPY, [214, 306, 90, 30], look(Primary, copy.0, copy.1).detail(tr("lien", "link")).off(self.link.is_empty())),
+                        (ID_PAUSE, at(0), look(Control, if paused { icon::PLAY } else { icon::PAUSE }, if paused { tr("Reprendre", "Resume") } else { "Pause" }).on(paused)),
+                        (ID_MUTE, at(1), look(Control, if muted { icon::MUTE } else { icon::SOUND }, if muted { tr("Remettre", "Unmute") } else { tr("Couper", "Mute") })
                             .on(muted && !silent)
                             .off(silent)),
-                        (ID_LIVE_SOUND, at(2), look(Control, I_APP, tr("Son de…", "Sound from"))),
-                        (ID_LIVE_SRC, at(3), look(Control, I_SCREEN, tr("Source", "Source"))),
-                        (ID_GO, [16, 538, 448, 50], look(Stop, 0, tr("Arrêter le partage", "Stop sharing"))),
+                        (ID_LIVE_SOUND, at(2), look(Control, icon::WAVES, tr("Autre son", "Sound"))),
+                        (ID_LIVE_SRC, at(3), look(Control, icon::SCREEN, tr("Source", "Source"))),
+                        (ID_GO, [16, 514, 448, 44], look(Stop, "", tr("Arrêter le partage", "Stop sharing"))),
                     ]);
                 }
             },
             Page::Sources => {
                 for (i, (name, src)) in self.list.iter().skip(self.first).take(n).enumerate() {
-                    let (x, y) = (16 + 228 * (i as i32 % 2), 98 + 164 * (i as i32 / 2));
-                    let mut t = look(Tile, if matches!(src, Source::Monitor(_)) { I_SCREEN } else { I_APP }, name);
+                    let (x, y) = (16 + 228 * (i as i32 % 2), LIST + 156 * (i as i32 / 2));
+                    let mut t = look(Tile, if matches!(src, Source::Monitor(_)) { icon::SCREEN } else { icon::APP }, name);
                     t.on = self.src.as_ref().is_some_and(|s| s.1 == *src);
                     if let Source::Monitor(m) = src {
                         t.monitor = *m;
                     }
-                    v.push((ID_ITEM + i, [x, y, 220, 156], t));
+                    v.push((ID_ITEM + i, [x, y, 220, 148], t));
                 }
             }
             Page::Sounds => {
                 for (i, (name, s)) in self.sounds.iter().skip(self.first).take(n).enumerate() {
-                    let icon = if *s == SoundChoice::None { I_MUTE } else { I_SOUND };
+                    let icon = if *s == SoundChoice::None { icon::MUTE } else { icon::SOUND };
                     v.push((ID_ITEM + i, row(i), look(Choice, icon, name).on(*s == self.sound)));
                 }
             }
@@ -532,23 +522,23 @@ impl App {
                     } else {
                         format!("Jusqu'à {} Mbit/s, s'adapte à la connexion", q.kbps / 1000)
                     };
-                    v.push((ID_ITEM + i, row(i), look(Choice, I_VIDEO, q.label()).detail(&mb).on(i == self.set.quality)));
+                    v.push((ID_ITEM + i, row(i), look(Choice, icon::QUALITY, q.label()).detail(&mb).on(i == self.set.quality)));
                 }
             }
             Page::Settings => {
                 let s = &self.set;
                 v.extend([
-                    (ID_LANG, row(0), look(Row, I_LANG, tr("Langue", "Language")).detail(tr("Français", "English"))),
-                    (ID_BOOST, row(1), look(Switch, I_SOUND, tr("Renforcer le son", "Boost quiet sound"))
+                    (ID_LANG, row(0), look(Row, icon::LANG, tr("Langue", "Language")).detail(tr("Français", "English"))),
+                    (ID_BOOST, row(1), look(Switch, icon::SOUND, tr("Renforcer le son", "Boost quiet sound"))
                         .detail(tr("Remonte les applications trop discrètes", "Raises apps that are too quiet"))
                         .on(s.boost)),
-                    (ID_CURSOR, row(2), look(Switch, I_MOUSE, tr("Montrer la souris", "Show the mouse pointer"))
+                    (ID_CURSOR, row(2), look(Switch, icon::MOUSE, tr("Montrer la souris", "Show the mouse pointer"))
                         .detail(tr("Les spectateurs voient ton curseur", "Viewers can see your pointer"))
                         .on(s.cursor)),
-                    (ID_NOTIFY, row(3), look(Switch, I_BELL, tr("Prévenir à l'arrivée", "Notify on arrival"))
+                    (ID_NOTIFY, row(3), look(Switch, icon::BELL, tr("Prévenir à l'arrivée", "Notify on arrival"))
                         .detail(tr("Petit son quand un spectateur arrive", "Plays a short sound when a viewer joins"))
                         .on(s.notify)),
-                    (ID_GITHUB, row(4), look(Row, I_LINK, tr("Page du projet", "Project page")).detail(&format!("Plume {}, GitHub", update::version()))),
+                    (ID_GITHUB, row(4), look(Row, icon::GITHUB, tr("Page du projet", "Project page")).detail(&format!("Plume {}, GitHub", update::version()))),
                 ]);
             }
         }
@@ -558,7 +548,8 @@ impl App {
     /// Met les boutons en accord avec l'etat, en ne touchant que ce qui change.
     unsafe fn arrange(&mut self) {
         let want = self.wanted();
-        for (id, h) in &self.kids {
+        let mut moved = false;
+        for (n, (id, h)) in self.kids.iter().enumerate() {
             let new = want.iter().find(|i| i.0 == *id);
             let old = self.shown.iter().find(|i| i.0 == *id);
             let Some(new) = new else {
@@ -574,12 +565,60 @@ impl App {
                 let [x, y, w, hh] = new.1.map(|v| self.px(v));
                 let _ = MoveWindow(*h, x, y, w, hh, false);
             }
+            if old.is_none_or(|o| o.2.kind != new.2.kind) {
+                self.fades[n][1] = new.2.on as u8 as f32; // pas d'animation a l'apparition
+            }
+            moved = true;
             text(*h, &new.2.name());
             let _ = EnableWindow(*h, !new.2.off);
             let _ = ShowWindow(*h, SW_SHOWNA);
             let _ = InvalidateRect(Some(*h), None, false);
         }
         self.shown = want;
+        if moved {
+            self.animate();
+        }
+    }
+
+    // ---------- Animations ----------
+
+    /// Lance les fondus en attente ; la minuterie ne vit que le temps de l'animation.
+    unsafe fn animate(&mut self) {
+        let mut on = BOOL::from(true);
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _), Default::default());
+        if !on.as_bool() {
+            self.fade(1.0); // animations desactivees dans Windows
+        } else if self.fading.is_none() {
+            self.fading = Some(Instant::now());
+            SetTimer(Some(self.win), T_ANIM, 10, None);
+        }
+    }
+
+    unsafe fn fade_tick(&mut self) {
+        const SECONDS: f32 = 0.13;
+        let Some(at) = self.fading.replace(Instant::now()) else { return };
+        if self.fade(at.elapsed().as_secs_f32() / SECONDS) {
+            self.fading = None;
+            let _ = KillTimer(Some(self.win), T_ANIM);
+        }
+    }
+
+    /// Avance d'un pas ; vrai quand tout est arrive.
+    unsafe fn fade(&mut self, step: f32) -> bool {
+        let mut done = true;
+        for ((id, h), now) in self.kids.iter().zip(&mut self.fades) {
+            let l = self.shown.iter().find(|i| i.0 == *id).map(|i| &i.2);
+            let goal = [l.is_some_and(|l| self.hover == *h && !l.off), l.is_some_and(|l| l.on)].map(|b| b as u8 as f32);
+            if *now == goal {
+                continue;
+            }
+            for (v, g) in now.iter_mut().zip(goal) {
+                *v += (g - *v).clamp(-step, step);
+            }
+            done &= *now == goal;
+            let _ = InvalidateRect(Some(*h), None, false);
+        }
+        done
     }
 
     /// Change de page (ou la rafraichit), et place le clavier sur son premier element.
@@ -620,9 +659,7 @@ impl App {
         for t in self.thumbs.drain(..) {
             let _ = DwmUnregisterThumbnail(t);
         }
-        for s in self.shots.drain(..) {
-            let _ = DeleteObject(s.1.into());
-        }
+        self.shots.clear();
     }
 
     unsafe fn previews(&mut self) {
@@ -631,8 +668,8 @@ impl App {
             let [fx, fy, fw, fh] = frame(w, h);
             let (bw, bh) = (self.px(fw), self.px(fh));
             if l.monitor != 0 {
-                if let Some((b, w, h)) = screenshot(l.monitor, bw, bh) {
-                    self.shots.push((l.monitor, b, w, h));
+                if let Some(s) = screenshot(l.monitor, bw, bh) {
+                    self.shots.push(s);
                     self.redraw(id);
                 }
                 continue;
@@ -990,167 +1027,224 @@ impl App {
     // ---------- Dessin ----------
 
     unsafe fn paint(&self, c: &Canvas) {
-        let f = &self.fonts;
-        fill(c.dc, &RECT { left: 0, top: 0, right: c.px(WIDTH) + 1, bottom: c.px(HEIGHT) + 1 }, BG);
-        let icon = LoadImageW(Some(HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0)), PCWSTR(1 as _), IMAGE_ICON, c.px(20), c.px(20), LR_SHARED);
-        if let Ok(i) = icon {
-            let _ = DrawIconEx(c.dc, c.px(16), c.px(11), HICON(i.0), c.px(20), c.px(20), 0, None, DI_NORMAL);
-        }
-        c.text("Plume", f.bold, TEXT, [44, 9, 120, 24], DT_LEFT);
+        const W: f32 = WIDTH as f32;
+        c.backdrop(W, HEIGHT as f32);
+        c.logo(16.0, 12.0, 20.0);
+        c.text("Plume", Font::Medium, TEXT, [45.0, 11.0, 120.0, 22.0], Align::Left);
 
         let title = match self.page {
             Page::Home if self.share.is_some() => return self.paint_live(c),
             Page::Home => {
-                c.card(16, 312, 448, 174);
+                c.card([16.0, 314.0, 448.0, 148.0]);
+                c.line(56.0, 360.0, 407.0);
+                c.line(56.0, 406.0, 407.0);
                 let (note, error) = &self.note;
-                return c.para(note, f.small, if *error { LIVE } else { DIM }, [24, 560, 432, 36], DT_CENTER);
+                return c.para(note, Font::Small, if *error { LIVE } else { FAINT }, [24.0, 531.0, W - 48.0, 34.0], Align::Center);
             }
             Page::Sources => tr("Quoi partager ?", "What to share?"),
             Page::Sounds => tr("Quel son partager ?", "Which sound to share?"),
             Page::Qualities => tr("Qualité", "Quality"),
             Page::Settings => tr("Réglages", "Settings"),
         };
-        c.text(title, f.big, TEXT, [58, 50, 300, 36], DT_LEFT);
+        c.text(title, Font::Title, TEXT, [56.0, 50.0, 300.0, 35.0], Align::Left);
         let rows = match self.page {
             Page::Sources => return,
             Page::Settings => 5,
-            _ => (self.count() - self.first).min(ITEMS) as i32,
+            _ => (self.count() - self.first).min(ITEMS),
         };
-        c.card(16, 96, 448, rows * 58 + 4);
+        let (top, step) = (LIST as f32, self.row() as f32);
+        let bottom = top + rows as f32 * step;
+        c.card([16.0, top, 448.0, bottom - top]);
+        for i in 1..rows {
+            c.line(56.0, top + i as f32 * step, 407.0);
+        }
         let hint = match self.page {
             Page::Settings => tr(
                 "Ctrl + Maj + F9 met le partage en pause ou le reprend, depuis n'importe quelle application.",
                 "Ctrl + Shift + F9 pauses or resumes sharing from any application.",
             ),
-            Page::Sounds if self.count() <= 6 => tr(
+            Page::Sounds => tr(
                 "Une seule application est partagée : tes conversations vocales restent privées.",
                 "Only one app is shared: your voice chats stay private.",
             ),
             _ => return,
         };
-        c.para(hint, f.small, DIM, [24, 96 + rows * 58 + 20, 432, 40], DT_LEFT);
+        c.para(hint, Font::Small, FAINT, [20.0, bottom + 14.0, W - 40.0, 40.0], Align::Left);
     }
 
     unsafe fn paint_live(&self, c: &Canvas) {
-        let (f, v) = (&self.fonts, &self.view);
-        c.card(16, 50, 448, 192);
+        let v = &self.view;
+        c.card([16.0, 50.0, 448.0, 200.0]);
         let (state, dot) = match v.viewers {
             _ if v.paused => (tr("En pause", "Paused"), DIM),
             0 => (tr("En attente d'un spectateur", "Waiting for a viewer"), ACCENT),
             _ => (tr("En direct", "Live"), LIVE),
         };
-        c.dot(32.0, 73.0, 10.0, dot);
-        c.text(state, f.bold, TEXT, [50, 64, 280, 28], DT_LEFT);
-        c.text(&v.time, f.text, DIM, [340, 64, 108, 28], DT_RIGHT);
+        c.dot(29.0, 70.0, 14.0, fade(dot, 0.18));
+        c.dot(33.0, 74.0, 6.0, dot);
+        c.text(state, Font::Medium, TEXT, [52.0, 65.0, 280.0, 24.0], Align::Left);
+        c.text(&v.time, Font::Text, DIM, [340.0, 65.0, 108.0, 24.0], Align::Right);
         let names = [tr("Spectateurs", "Viewers"), tr("Images/s", "Frames/s"), "Mbit/s", tr("Processeur", "CPU")];
         for (i, name) in names.iter().enumerate() {
-            let x = 32 + 104 * i as i32;
-            c.text(&v.stats[i], f.big, TEXT, [x, 100, 104, 32], DT_LEFT);
-            c.text(name, f.small, DIM, [x, 130, 104, 18], DT_LEFT);
+            let x = 32.0 + 107.0 * i as f32;
+            // Le point jaune relie ce chiffre a la courbe du dessous.
+            let shift = if i == 2 { 11.0 } else { 0.0 };
+            if i == 2 {
+                c.dot(x, 108.0, 6.0, ACCENT);
+            }
+            c.text(name, Font::Small, DIM, [x + shift, 102.0, 100.0, 18.0], Align::Left);
+            c.text(&v.stats[i], Font::Number, TEXT, [x, 120.0, 104.0, 32.0], Align::Left);
+        }
+        for i in 0..3 {
+            c.line(32.0, 168.0 + 33.0 * i as f32, 416.0);
         }
         let top = self.history.iter().fold(1000f32, |m, x| m.max(*x)) * 1.1;
         let h: Vec<f32> = self.history.iter().map(|x| x / top).collect();
-        c.spark(&h, [32, 164, 416, 62], HISTORY);
+        c.spark(&h, [32.0, 168.0, 416.0, 66.0], HISTORY);
 
-        c.card(16, 254, 448, 166);
-        c.text(tr("Lien à envoyer", "Link to send"), f.bold, TEXT, [32, 266, 240, 22], DT_LEFT);
+        c.card([16.0, 262.0, 448.0, 154.0]);
+        c.text(tr("Lien à envoyer", "Link to send"), Font::Medium, TEXT, [32.0, 274.0, 240.0, 22.0], Align::Left);
+        c.round([32.0, 302.0, 276.0, 38.0], 9.0, 0x40000000);
+        c.outline([32.0, 302.0, 276.0, 38.0], 9.0, LINE, LINE);
         let link = if v.link.is_empty() { tr("Ouverture de la box…", "Opening the router…") } else { v.link.trim_start_matches("http://") };
-        c.text(link, f.small, DIM, [32, 290, 252, 20], DT_LEFT);
-        c.para(&v.note, f.small, DIM, [32, 314, 252, 50], DT_LEFT);
+        c.text(link, Font::Small, DIM, [44.0, 302.0, 162.0, 38.0], Align::Left);
+        c.para(&v.note, Font::Small, FAINT, [32.0, 350.0, 276.0, 54.0], Align::Left);
         if let Some(q) = &self.qr {
-            c.qr(q, 308, 266, 142);
+            c.qr(q, 324.0, 277.0, 124.0);
         }
-        c.text(&v.detail, f.small, DIM, [20, 506, 440, 24], DT_CENTER);
+        c.card([16.0, 428.0, 448.0, 60.0]);
+        for i in 1..4 {
+            c.upright(16.0 + 112.0 * i as f32, 440.0, 36.0);
+        }
+        c.text(&v.detail, Font::Small, FAINT, [20.0, 491.0, 440.0, 20.0], Align::Center);
     }
 
     unsafe fn paint_button(&self, d: &DRAWITEMSTRUCT, c: &Canvas) {
-        let Some((_, [_, _, w, h], l)) = self.shown.iter().find(|i| i.0 == d.CtlID as usize) else { return };
-        let (w, h, f) = (*w, *h, &self.fonts);
+        let Some((_, at, l)) = self.shown.iter().find(|i| i.0 == d.CtlID as usize) else { return };
+        let n = self.kids.iter().position(|k| k.0 == d.CtlID as usize).unwrap_or(0);
+        // Sorties douces : depart rapide, arrivee lente.
+        let [hot, on] = self.fades[n].map(|t| t * (2.0 - t));
+        let [_, _, w, h] = at.map(|v| v as f32);
+        // Le bouton porte le meme fond que la fenetre a cet endroit.
+        c.shift(-self.px(at[0]) as f32 / c.k, -self.px(at[1]) as f32 / c.k);
+        self.paint(c);
+        c.shift(0.0, 0.0);
+
         let focus = d.itemState.0 & ODS_FOCUS.0 != 0 && d.itemState.0 & ODS_NOFOCUSRECT.0 == 0;
-        let hot = self.hover == d.hwndItem && !l.off;
-        let (wf, hf) = (w as f32, h as f32);
-        let ring = focus.then_some(TEXT);
-        let row = matches!(l.kind, Kind::Row | Kind::Switch | Kind::Choice);
-        let on_card = row || d.CtlID as usize == ID_COPY;
-        fill(c.dc, &d.rcItem, if on_card { CARD } else { BG });
-        let ink = if l.off { 0x59616d } else { TEXT };
+        let down = if d.itemState.0 & ODS_SELECTED.0 != 0 { 1.0 } else { 0.0 };
+        let all = [0.0, 0.0, w, h];
+        let ink = if l.off { fade(TEXT, 0.3) } else { TEXT };
+        // Voile de survol, cadre de clavier.
+        let veil = |r: [f32; 4], radius: f32| {
+            c.round(r, radius, fade(HOVER, hot + down * 0.6));
+            if focus {
+                c.outline(r, radius, 0xb0ffffff, 0xb0ffffff);
+            }
+        };
         match l.kind {
             Kind::Bar | Kind::Close => {
-                let red = l.kind == Kind::Close;
-                if hot || focus {
-                    fill(c.dc, &d.rcItem, if red && hot { 0xc93a30 } else { HOVER });
+                if l.kind == Kind::Close {
+                    c.round(all, 0.0, fade(0xffc8_3c31, hot));
+                } else {
+                    c.round(all, 0.0, fade(HOVER, hot));
                 }
-                let font = if l.icon == I_GEAR { f.icon } else { f.icon_small };
-                c.icon(l.icon, font, if hot || focus { TEXT } else { DIM }, [0, 0, w, h]);
+                if focus {
+                    veil([4.0, 4.0, w - 8.0, h - 8.0], 7.0);
+                }
+                let size = if l.icon == icon::GEAR { 16.0 } else { 15.0 };
+                c.icon(l.icon, mix(DIM, TEXT, hot), all, size);
             }
             Kind::Round => {
-                if hot || focus {
-                    c.round(1.0, 1.0, wf - 2.0, hf - 2.0, 8.0, HOVER, ring);
-                }
-                c.icon(l.icon, f.icon, ink, [0, 0, w, h]);
+                veil(all, 9.0);
+                c.icon(l.icon, if l.off { ink } else { mix(DIM, TEXT, hot) }, all, 18.0);
             }
             Kind::Pill => {
-                c.round(1.0, 1.0, wf - 2.0, hf - 2.0, 14.0, if hot { HOVER } else { ACCENT_DARK }, ring);
-                c.text(&l.label, f.small, ACCENT, [0, 0, w, h - 1], DT_CENTER);
+                c.round(all, h / 2.0, fade(ACCENT, 0.10 + 0.08 * hot));
+                let edge = if focus { TEXT } else { fade(ACCENT, 0.3) };
+                c.outline(all, h / 2.0, edge, edge);
+                c.text(&l.label, Font::Small, ACCENT, all, Align::Center);
             }
             Kind::Primary | Kind::Stop => {
-                let (bg, fg) = match (l.kind, l.off) {
-                    (_, true) => (FIELD, DIM),
-                    (Kind::Primary, _) => (if hot { ACCENT_HOVER } else { ACCENT }, INK),
-                    _ => (if hot { 0x3a2322 } else { 0x2a1c1c }, LIVE),
+                let radius = if h < 40.0 { 7.0 } else { 10.0 };
+                let fg = match (l.kind, l.off) {
+                    (_, true) => {
+                        c.round(all, radius, 0x10ffffff);
+                        fade(TEXT, 0.35)
+                    }
+                    (Kind::Primary, _) => {
+                        let t = hot * 0.35 - down * 0.35;
+                        let tone = |v| if t >= 0.0 { mix(v, 0xffff_e0aa, t) } else { mix(v, 0xffc9_8a30, -t) };
+                        c.gradient(all, radius, tone(0xfff7_c474), tone(0xffec_a945));
+                        c.outline(all, radius, 0x59ffffff, 0x0dffffff);
+                        INK
+                    }
+                    _ => {
+                        c.round(all, radius, fade(LIVE, 0.07 + 0.06 * hot + 0.05 * down));
+                        let edge = fade(LIVE, 0.2 + 0.1 * hot);
+                        c.outline(all, radius, edge, edge);
+                        LIVE
+                    }
                 };
-                c.round(1.0, 1.0, wf - 2.0, hf - 2.0, 10.0, bg, ring);
-                if l.icon != 0 {
-                    c.icon(l.icon, f.icon, fg, [14, 0, 24, h]);
-                    c.text(&l.label, f.bold, fg, [44, 0, w - 52, h - 1], DT_LEFT);
+                if focus {
+                    c.outline([2.0, 2.0, w - 4.0, h - 4.0], radius - 2.0, fg, fg);
+                }
+                if l.icon.is_empty() {
+                    c.text(&l.label, Font::Medium, fg, all, Align::Center);
                 } else {
-                    c.text(&l.label, f.bold, fg, [0, 0, w, h - 1], DT_CENTER);
+                    c.icon(l.icon, fg, [10.0, 0.0, 16.0, h], 15.0);
+                    c.text(&l.label, Font::Medium, fg, [33.0, 0.0, w - 35.0, h], Align::Left);
                 }
             }
             Kind::Control => {
-                c.round(1.0, 1.0, wf - 2.0, hf - 2.0, 10.0, if hot { HOVER } else { CARD }, Some(ring.unwrap_or(if l.on { ACCENT } else { LINE })));
-                let fg = if l.on { ACCENT } else { ink };
-                c.icon(l.icon, f.icon, fg, [0, 9, w, 26]);
-                c.text(&l.label, f.small, fg, [4, 37, w - 8, 20], DT_CENTER);
+                veil([4.0, 4.0, w - 8.0, h - 8.0], 8.0);
+                let fg = if l.off { ink } else { mix(mix(DIM, TEXT, hot), ACCENT, on) };
+                c.icon(l.icon, fg, [0.0, 10.0, w, 20.0], 18.0);
+                c.text(&l.label, Font::Small, if l.off { ink } else { mix(TEXT, ACCENT, on) }, [4.0, 33.0, w - 8.0, 18.0], Align::Center);
             }
             Kind::Row | Kind::Switch | Kind::Choice => {
-                if hot || focus {
-                    c.round(1.0, 1.0, wf - 2.0, hf - 2.0, 9.0, FIELD, ring);
-                }
+                veil([4.0, 4.0, w - 8.0, h - 8.0], 8.0);
                 let chosen = l.kind == Kind::Choice && l.on;
-                c.icon(l.icon, f.icon, if chosen { ACCENT } else { DIM }, [10, 0, 28, h]);
-                let room = w - 50 - 56;
-                if l.detail.is_empty() {
-                    c.text(&l.label, f.text, TEXT, [50, 0, room, h - 1], DT_LEFT);
+                c.icon(l.icon, if chosen { ACCENT } else { DIM }, [16.0, 0.0, 17.0, h], 17.0);
+                let left = 45.0;
+                if l.kind == Kind::Row {
+                    // Nom a gauche, valeur a droite, sur une seule ligne.
+                    c.text(&l.label, Font::Text, TEXT, [left, 0.0, 130.0, h], Align::Left);
+                    c.text(&l.detail, Font::Text, mix(DIM, TEXT, hot * 0.6), [180.0, 0.0, w - 180.0 - 38.0, h], Align::Right);
                 } else {
-                    c.text(&l.label, f.bold, TEXT, [50, 7, room, 20], DT_LEFT);
-                    c.text(&l.detail, f.small, DIM, [50, 27, room, 19], DT_LEFT);
+                    let room = w - left - 66.0;
+                    let mid = if l.detail.is_empty() { h } else { h - 18.0 };
+                    c.text(&l.label, Font::Text, TEXT, [left, 0.0, room, mid], Align::Left);
+                    c.text(&l.detail, Font::Small, DIM, [left, h / 2.0 + 1.0, room, 18.0], Align::Left);
                 }
                 match l.kind {
-                    Kind::Row => c.icon(I_RIGHT, f.icon_small, DIM, [w - 34, 0, 24, h]),
+                    Kind::Row => c.icon(icon::RIGHT, FAINT, [w - 32.0, 0.0, 16.0, h], 15.0),
                     Kind::Switch => {
-                        c.round(wf - 52.0, 16.0, 40.0, 22.0, 11.0, if l.on { ACCENT } else { 0x3c434e }, None);
-                        c.dot(wf - if l.on { 29.0 } else { 49.0 }, 19.0, 16.0, if l.on { INK } else { TEXT });
+                        let (sx, sy) = (w - 52.0, (h - 20.0) / 2.0);
+                        c.round([sx, sy, 36.0, 20.0], 10.0, mix(0x26ffffff, ACCENT, on));
+                        c.dot(sx + 3.0 + 16.0 * on, sy + 3.0, 14.0, mix(0xffe6_e4e0, INK, on));
                     }
-                    _ if chosen => c.icon(I_CHECK, f.icon, ACCENT, [w - 40, 0, 28, h]),
+                    _ if chosen => c.icon(icon::CHECK, ACCENT, [w - 34.0, 0.0, 18.0, h], 17.0),
                     _ => {}
                 }
             }
             Kind::Tile => {
-                let line = ring.unwrap_or(if l.on { ACCENT } else if hot { 0x4a525f } else { LINE });
-                c.round(1.0, 1.0, wf - 2.0, hf - 2.0, 12.0, if hot { FIELD } else { CARD }, Some(line));
-                let [x, y, fw, fh] = frame(w, h);
-                c.round(x as f32, y as f32, fw as f32, fh as f32, 6.0, BG, None);
-                if let Some((_, b, bw, bh)) = self.shots.iter().find(|s| s.0 == l.monitor) {
-                    let (ox, oy) = ((c.px(fw) - bw) / 2, (c.px(fh) - bh) / 2);
-                    c.bitmap(*b, c.px(x) + ox, c.px(y) + oy, *bw, *bh);
+                c.card(all);
+                c.round(all, 12.0, fade(HOVER, hot * 0.7));
+                let edge = if focus { 0xb0ffffff } else { mix(fade(0xffff_ffff, 0.10 * hot), fade(ACCENT, 0.9), on) };
+                c.outline(all, 12.0, edge, edge);
+                let [fx, fy, fw, fh] = frame(w as i32, h as i32);
+                c.round([fx, fy, fw, fh].map(|v| v as f32), 6.0, 0x59000000);
+                if let Some(s) = self.shots.iter().find(|s| s.monitor == l.monitor) {
+                    let (ox, oy) = ((self.px(fw) - s.w) / 2, (self.px(fh) - s.h) / 2);
+                    c.picture(s, (self.px(fx) + ox) as f32 / c.k, (self.px(fy) + oy) as f32 / c.k);
                 }
-                c.icon(l.icon, f.icon, if l.on { ACCENT } else { DIM }, [12, h - 40, 24, 36]);
-                let change = if l.detail.is_empty() { 0 } else { 90 };
-                c.text(&l.label, f.bold, TEXT, [44, h - 40, w - 56 - change, 35], DT_LEFT);
-                if change > 0 {
-                    c.text(&l.detail, f.small, ACCENT, [w - 104, h - 40, 74, 35], DT_RIGHT);
-                    c.icon(I_RIGHT, f.icon_small, ACCENT, [w - 28, h - 39, 18, 36]);
+                let foot = [16.0, h - 42.0, 17.0, 42.0];
+                c.icon(l.icon, mix(DIM, ACCENT, on), foot, 17.0);
+                let change = if l.detail.is_empty() { 0.0 } else { 90.0 };
+                c.text(&l.label, Font::Text, TEXT, [45.0, foot[1], w - 61.0 - change, 42.0], Align::Left);
+                if change > 0.0 {
+                    c.text(&l.detail, Font::Text, mix(DIM, ACCENT, hot), [w - 118.0, foot[1], 80.0, 42.0], Align::Right);
+                    c.icon(icon::RIGHT, mix(FAINT, ACCENT, hot), [w - 32.0, foot[1], 16.0, 42.0], 15.0);
                 }
             }
         }
@@ -1222,7 +1316,11 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         a.arrange();
                     });
                 }
-                T_PREVIEW => with(&mut |a| a.preview_tick()),
+                T_PREVIEW => {
+                    with(&mut |a| a.preview_tick());
+                    rest();
+                }
+                T_ANIM => with(&mut |a| a.fade_tick()),
                 _ => with(&mut |a| a.tick()),
             }
             LRESULT(0)
@@ -1245,13 +1343,13 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             let dc = BeginPaint(win, &mut ps);
             let mut r = RECT::default();
             let _ = GetClientRect(win, &mut r);
-            peek(|a| buffered(dc, r.right, r.bottom, a.dpi, |c| a.paint(c)));
+            peek(|a| paint(dc, r.right, r.bottom, a.dpi, |c| a.paint(c)));
             let _ = EndPaint(win, &ps);
             LRESULT(0)
         }
         WM_DRAWITEM => {
             let d = &*(lp.0 as *const DRAWITEMSTRUCT);
-            peek(|a| buffered(d.hDC, d.rcItem.right, d.rcItem.bottom, a.dpi, |c| a.paint_button(d, c)));
+            peek(|a| paint(d.hDC, d.rcItem.right, d.rcItem.bottom, a.dpi, |c| a.paint_button(d, c)));
             LRESULT(1)
         }
         WM_DPICHANGED => {
@@ -1259,7 +1357,6 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             let _ = SetWindowPos(win, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             with(&mut |a| {
                 a.dpi = (wp.0 & 0xffff) as u32;
-                a.fonts = Fonts::new(a.dpi);
                 a.resize();
                 for i in &mut a.shown {
                     i.1 = [-1; 4]; // tout est a replacer
@@ -1300,9 +1397,6 @@ pub fn run() {
         if already_open() {
             return;
         }
-        let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
-        let mut token = 0;
-        GdiplusStartup(&mut token, &input, std::ptr::null_mut());
         let inst = GetModuleHandleW(None).unwrap_or_default();
         let class = w!("Plume");
         let wc = WNDCLASSW {
@@ -1319,11 +1413,12 @@ pub fn run() {
             WINDOW_EX_STYLE(WS_EX_CONTROLPARENT.0), class, w!("Plume"), style,
             CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(inst.into()), None,
         ) else { return };
+        const BORDER: COLORREF = COLORREF(0x2c2c2c);
         let dark = BOOL::from(true);
         let _ = DwmSetWindowAttribute(win, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
         // Windows 11 : coins arrondis et bord discret (ignore ailleurs).
         let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, 4);
-        let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, &rgb(LINE) as *const _ as _, 4);
+        let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, &BORDER as *const _ as _, 4);
 
         let app = App::new(win);
         let (exe, target) = (app.exe.clone(), win.0 as isize);
@@ -1356,5 +1451,6 @@ pub fn run() {
                 DispatchMessageW(&m);
             }
         }
+        release();
     }
 }

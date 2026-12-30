@@ -1,8 +1,16 @@
+<div align="center">
+
+<img src="assets/plume.svg" width="88" alt="Plume">
+
 # Plume
 
-[Français](README.fr.md)
-
 Ultra-light screen sharing for Windows. One `.exe` to share, any browser to watch.
+
+[Download](https://github.com/PotDeCarameI/plume/releases/latest) · [Français](README.fr.md)
+
+<img src="assets/screenshot.png" width="820" alt="Plume before and during a share">
+
+</div>
 
 ## Usage
 
@@ -63,3 +71,7 @@ Bitrate and frame rate follow the slowest remote viewer's connection. If sending
     node tests/e2e/run.mjs target/release/plume.exe --son --puis Parasite --rafale    # source changed every second
 
 Rust GNU + MinGW-w64 (WinLibs, with CMake and Ninja; `CMAKE_GENERATOR=Ninja`) is enough (including `windres` for the icon), no Visual Studio needed. Without a window: `plume --console --source 0 --qualite 2` (`PLUME_LOG=1` for diagnostics). Code comments are in French.
+
+## Credits
+
+[Geist](https://github.com/vercel/geist-font) typeface (OFL 1.1) and [Lucide](https://lucide.dev) icons (ISC), licences in `assets/`.

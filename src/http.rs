@@ -1,6 +1,7 @@
 //! Mini serveur HTTP : sert la page du spectateur et echange les descriptions WebRTC.
 use crate::net::{Join, FULL};
 use crate::share::Shared;
+use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -8,7 +9,12 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PAGE: &str = include_str!("viewer.html");
+const PAGE: &[u8] = include_bytes!("viewer.html");
+/// Geist, normal et moyen : la page et la fenetre partagent la meme police.
+pub const FONTS: [&[u8]; 2] = [include_bytes!("../assets/fonts/Geist-Regular.ttf"), include_bytes!("../assets/fonts/Geist-Medium.ttf")];
+const LOGO: &[u8] = include_bytes!("../assets/plume.svg");
+/// Pour les navigateurs qui veulent une image, et l'ecran d'accueil des telephones.
+const LOGO_PNG: &[u8] = include_bytes!("../assets/plume.png");
 const MAX_BODY: usize = 64 * 1024;
 
 pub fn run(l: TcpListener, sh: Arc<Shared>, joins: Sender<Join>) {
@@ -84,43 +90,66 @@ fn handle(mut s: TcpStream, sh: &Shared, joins: &Sender<Join>) -> std::io::Resul
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
     let Some((head, body)) = read_request(&mut s) else { return Ok(()) };
     let mut first = head.split_whitespace();
-    let (code, kind, text) = match (first.next(), first.next()) {
-        (Some("GET"), Some("/")) => ("200 OK", "text/html", PAGE.to_string()),
+    const OK: &str = "200 OK";
+    let text = |code, s: String| (code, "text/plain; charset=utf-8", Cow::Owned(s.into_bytes()));
+    let (code, kind, data) = match (first.next(), first.next()) {
+        (Some("GET"), Some(path)) => match asset(path) {
+            Some((kind, d)) => (OK, kind, Cow::Borrowed(d)),
+            None => text("404 Not Found", "Introuvable".into()),
+        },
         (Some("POST"), Some("/offer")) => {
             if header(&head, "x-key") != Some(sh.key.as_str()) {
-                ("403 Forbidden", "text/plain", "Lien invalide ou partage terminé.".into())
+                text("403 Forbidden", "Lien invalide ou partage terminé.".into())
             } else {
                 let (tx, rx) = channel();
                 let _ = joins.send(Join { lan: is_lan(&s), offer: String::from_utf8_lossy(&body).into_owned(), reply: tx });
                 sh.net_wake.set();
                 match rx.recv_timeout(Duration::from_secs(5)) {
-                    Ok(Ok(a)) => ("200 OK", "application/sdp", a),
-                    Ok(Err(e)) if e == FULL => ("429 Too Many Requests", "text/plain", e),
-                    Ok(Err(e)) => ("400 Bad Request", "text/plain", e),
-                    Err(_) => ("503 Service Unavailable", "text/plain", "Partage indisponible.".into()),
+                    Ok(Ok(a)) => (OK, "application/sdp", Cow::Owned(a.into_bytes())),
+                    Ok(Err(e)) if e == FULL => text("429 Too Many Requests", e),
+                    Ok(Err(e)) => text("400 Bad Request", e),
+                    Err(_) => text("503 Service Unavailable", "Partage indisponible.".into()),
                 }
             }
         }
-        _ => ("404 Not Found", "text/plain", "Introuvable".into()),
+        _ => text("404 Not Found", "Introuvable".into()),
     };
+    // La page peut changer d'un partage a l'autre ; police et logo, non.
+    let cache = if kind.starts_with("font") || kind.starts_with("image") { "max-age=86400" } else { "no-store" };
     write!(
         s,
-        "HTTP/1.1 {code}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
-         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob: mediastream:; frame-ancestors 'none'\r\n\
+        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; font-src 'self'; media-src blob: mediastream:; frame-ancestors 'none'\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Sound: {}\r\nConnection: close\r\n\r\n",
-        text.len(),
+        data.len(),
         (sh.sound_pid.load(Relaxed) != 0) as u8
     )?;
-    s.write_all(text.as_bytes())
+    s.write_all(&data)
+}
+
+fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    Some(match path {
+        "/" => ("text/html; charset=utf-8", PAGE),
+        "/plume.svg" => ("image/svg+xml", LOGO),
+        "/plume.png" | "/favicon.ico" | "/apple-touch-icon.png" => ("image/png", LOGO_PNG),
+        "/geist.ttf" => ("font/ttf", FONTS[0]),
+        "/geist-medium.ttf" => ("font/ttf", FONTS[1]),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::header;
+    use super::{asset, header};
     #[test]
     fn entetes_insensibles_a_la_casse() {
         let h = "POST /offer HTTP/1.1\r\nHost: x\r\nX-KEY:  abc ";
         assert_eq!(header(h, "x-key"), Some("abc"));
         assert_eq!(header(h, "absent"), None);
+    }
+    #[test]
+    fn ne_sert_que_les_fichiers_connus() {
+        assert_eq!(asset("/plume.png").unwrap().1[1..4], *b"PNG");
+        assert!(asset("/../Cargo.toml").is_none());
     }
 }

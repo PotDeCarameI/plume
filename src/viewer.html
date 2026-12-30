@@ -5,49 +5,64 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <title>Plume</title>
+<meta name="theme-color" content="#0c0d0e">
+<link rel="icon" href="/plume.svg" type="image/svg+xml">
+<link rel="icon" href="/plume.png" sizes="180x180" type="image/png">
+<link rel="apple-touch-icon" href="/plume.png">
 <style>
-html,body{margin:0;height:100%;background:#0e1013;color:#f0f2f5;font:15px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
+@font-face{font-family:Geist;src:url(/geist.ttf);font-weight:400;font-display:swap}
+@font-face{font-family:Geist;src:url(/geist-medium.ttf);font-weight:500;font-display:swap}
+html,body{margin:0;height:100%;background:#0c0d0e;color:#f3f2ef;font:14px/1.5 Geist,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
 [hidden]{display:none!important}
-video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
-#msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:#0e1013}
-#msg svg{display:block;width:72px;margin:0 auto 22px}
-#msg.wait svg{animation:p 1.6s ease-in-out infinite}
-#txt{max-width:36ch;font-size:18px;text-wrap:balance}
-@keyframes p{50%{opacity:.45}}
-#bar{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:4px;align-items:center;box-sizing:border-box;max-width:calc(100vw - 24px);padding:6px;background:#16191ef2;border:1px solid #2a303a;border-radius:16px;box-shadow:0 8px 30px #0009;transition:opacity .2s,transform .2s}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+#msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:radial-gradient(70% 45% at 50% 0,#f2b45a12,#f2b45a00),linear-gradient(#151617,#0c0d0e 70%)}
+#msg img{display:block;width:56px;height:56px;margin:0 auto 24px}
+#txt{max-width:32ch;font-size:20px;line-height:1.35;font-weight:500;letter-spacing:-.02em;text-wrap:balance}
+#sub{min-height:21px;margin-top:8px;color:#a3a19c}
+#load{position:relative;width:120px;height:2px;margin:20px auto 0;border-radius:1px;background:#ffffff14;overflow:hidden;visibility:hidden}
+#load::after{content:"";position:absolute;inset:0 60% 0 0;border-radius:1px;background:#f2b45a;animation:go 1.3s cubic-bezier(.5,0,.4,1) infinite}
+.wait #load{visibility:visible}
+@keyframes go{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+#bar{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:2px;align-items:center;box-sizing:border-box;max-width:calc(100vw - 24px);padding:5px;background:linear-gradient(#1c1d1ef5,#141516f5);border:1px solid #ffffff1a;border-radius:14px;box-shadow:0 1px 2px #0006,0 12px 32px #0008;transition:opacity .2s,transform .2s cubic-bezier(.2,.8,.2,1)}
 #bar.off{opacity:0;transform:translate(-50%,8px);pointer-events:none}
-button{font:inherit;color:inherit;background:none;border:0;border-radius:10px;cursor:pointer}
-#bar button{display:grid;place-items:center;width:44px;height:44px;padding:0;flex:none}
-#bar button:hover{background:#2a303a}
-#bar button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-button:focus-visible,input:focus-visible{outline:2px solid #f2b45a;outline-offset:2px}
-#snd,#lev{display:flex;gap:8px;align-items:center}
-#vol{width:120px;height:32px;margin:0;accent-color:#f2b45a;cursor:pointer}
-#pct{width:46px;font-size:13px;color:#9aa3af;font-variant-numeric:tabular-nums}
+#logo{width:22px;height:22px;margin:0 8px 0 9px;flex:none}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:9px;cursor:pointer}
+#bar button{display:grid;place-items:center;width:40px;height:40px;padding:0;flex:none;color:#c9c7c2;transition:background .12s,color .12s}
+#bar button:hover{background:#ffffff12;color:#fff}
+#bar button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+button:focus-visible,input:focus-visible{outline:2px solid #f2b45a;outline-offset:1px}
+#snd,#lev{display:flex;gap:6px;align-items:center}
+#vol{-webkit-appearance:none;appearance:none;width:112px;height:32px;margin:0;background:none;border-radius:8px;cursor:pointer}
+#vol::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,#f2b45a var(--p,33%),#ffffff24 0)}
+#vol::-moz-range-track{height:4px;border-radius:2px;background:linear-gradient(90deg,#f2b45a var(--p,33%),#ffffff24 0)}
+#vol::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;background:#f3f2ef;box-shadow:0 1px 3px #0009}
+#vol::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:#f3f2ef;box-shadow:0 1px 3px #0009}
+#pct{width:44px;padding-left:4px;font-size:13px;color:#a3a19c;font-variant-numeric:tabular-nums}
 #pct.up{color:#f2b45a}
-#stats{min-width:0;padding:0 12px;font-size:13px;color:#9aa3af;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#on{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#f2b45a;color:#16181c;font-weight:600;padding:13px 24px;border-radius:24px;box-shadow:0 8px 30px #0009}
-#on:hover{background:#ffc673}
+#stats{min-width:0;padding:0 12px;font-size:13px;color:#a3a19c;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#on{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);background:linear-gradient(#f7c474,#eca945);color:#201706;font-weight:500;padding:11px 20px;border-radius:10px;box-shadow:inset 0 1px #ffffff59,0 8px 24px #0008;transition:filter .12s}
+#on:hover{filter:brightness(1.06)}
 @media(max-width:620px){#stats i{display:none}#vol{width:84px}#pct{display:none}}
-@media(max-width:400px){#stats{display:none}}
-@media(prefers-reduced-motion:reduce){#msg.wait svg{animation:none}#bar{transition:none}}
+@media(max-width:400px){#stats,#logo{display:none}}
+@media(prefers-reduced-motion:reduce){#load::after{animation:none;inset:0}#bar{transition:none}}
 </style>
 </head>
 <body>
 <video id="v" autoplay muted playsinline></video>
-<div id="msg" class="wait" role="status"><div><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#f2b45a"/><path d="M49 13C31 13 19 23 18 40l-5 11 4 1 5-9c17 1 27-11 27-30Z" fill="#1b1e24"/><path d="M20 45C25 34 32 27 41 21" fill="none" stroke="#f2b45a" stroke-width="2.6" stroke-linecap="round"/></svg><div id="txt"></div></div></div>
+<div id="msg" class="wait" role="status"><div><img src="/plume.svg" alt="Plume"><div id="txt"></div><div id="sub"></div><div id="load"></div></div></div>
 <button id="on" hidden></button>
 <div id="bar">
-<div id="snd" hidden><button id="mute"><svg id="i1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/></svg><svg id="i0" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="m17 9.5 5 5m0-5-5 5"/></svg></button><div id="lev"><input id="vol" type="range" min="0" max="300" step="5" aria-label="Volume"><span id="pct"></span></div></div>
+<img id="logo" src="/plume.svg" alt="">
+<div id="snd" hidden><button id="mute"><svg id="i1" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728"/></svg><svg id="i0" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="m22 9-6 6M16 9l6 6"/></svg></button><div id="lev"><input id="vol" type="range" min="0" max="300" step="5" aria-label="Volume"><span id="pct"></span></div></div>
 <span id="stats"></span>
-<button id="pip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h6"/><rect x="13" y="14" width="8" height="6" rx="1"/></svg></button>
-<button id="fs"><svg id="f1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><svg id="f0" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>
+<button id="pip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/><rect x="12" y="13" width="10" height="7" rx="2"/></svg></button>
+<button id="fs"><svg id="f1" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg><svg id="f0" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></svg></button>
 </div>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), key=location.hash.slice(1);
 const fr=/^fr/i.test(navigator.language), t=(f,e)=>fr?f:e;
 document.documentElement.lang=t('fr','en');
-const again=t(' Nouvel essai…',' Trying again…');
+const again=t('Nouvel essai…','Trying again…');
 let pc, timer, prev, sound=false;
 // Reglage du son, garde d'une visite a l'autre. 1 = niveau d'origine ; jusqu'a 3 par amplification.
 let vol=1, cut=false, blocked=false;
@@ -78,7 +93,7 @@ function apply(){
 }
 function showSound(){
   const off=silent(), p=off?0:Math.round(vol*100);
-  $('snd').hidden=!sound;$('vol').value=p;$('pct').textContent=p+t(' %','%');$('pct').classList.toggle('up',p>100);
+  $('snd').hidden=!sound;$('vol').value=p;$('vol').style.setProperty('--p',p/3+'%');$('pct').textContent=p+t(' %','%');$('pct').classList.toggle('up',p>100);
   $('vol').setAttribute('aria-valuetext',p+' %');icon('i1',!off);icon('i0',off);
   label('mute',off?t('Remettre le son','Unmute'):t('Couper le son','Mute'),'M');
   $('on').hidden=!(sound&&blocked&&!cut&&v.videoWidth);
@@ -99,8 +114,8 @@ async function play(){
   }
   showSound();
 }
-const say=(s,wait)=>{$('txt').textContent=s;$('msg').hidden=!s;$('msg').classList.toggle('wait',!!wait)};
-function retry(s){say(s+again,true);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
+const say=(s,wait,sub='')=>{$('txt').textContent=s;$('sub').textContent=sub;$('msg').hidden=!s;$('msg').classList.toggle('wait',!!wait)};
+function retry(s){say(s,true,again);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
 async function start(){
   clearTimeout(timer);prev=null;
   const p=pc=new RTCPeerConnection();
