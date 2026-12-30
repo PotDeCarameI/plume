@@ -7,7 +7,7 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
 
-const REPO: &str = "PotDeCarameI/plume";
+pub const REPO: &str = "PotDeCarameI/plume";
 const MAX_EXE: usize = 64 << 20;
 
 /// Version de ce programme. PLUME_VERSION la remplace pour tester la mise a jour.

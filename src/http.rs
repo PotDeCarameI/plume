@@ -1,5 +1,5 @@
 //! Mini serveur HTTP : sert la page du spectateur et echange les descriptions WebRTC.
-use crate::net::Join;
+use crate::net::{Join, FULL};
 use crate::share::Shared;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -95,6 +95,7 @@ fn handle(mut s: TcpStream, sh: &Shared, joins: &Sender<Join>) -> std::io::Resul
                 sh.net_wake.set();
                 match rx.recv_timeout(Duration::from_secs(5)) {
                     Ok(Ok(a)) => ("200 OK", "application/sdp", a),
+                    Ok(Err(e)) if e == FULL => ("429 Too Many Requests", "text/plain", e),
                     Ok(Err(e)) => ("400 Bad Request", "text/plain", e),
                     Err(_) => ("503 Service Unavailable", "text/plain", "Partage indisponible.".into()),
                 }
@@ -108,7 +109,7 @@ fn handle(mut s: TcpStream, sh: &Shared, joins: &Sender<Join>) -> std::io::Resul
          Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob: mediastream:; frame-ancestors 'none'\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Sound: {}\r\nConnection: close\r\n\r\n",
         text.len(),
-        sh.sound as u8
+        (sh.sound_pid.load(Relaxed) != 0) as u8
     )?;
     s.write_all(text.as_bytes())
 }

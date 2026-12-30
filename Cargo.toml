@@ -1,6 +1,6 @@
 [package]
 name = "plume"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Partage d'ecran ultra leger : capture GPU, encodage materiel, WebRTC"
 
@@ -8,6 +8,7 @@ description = "Partage d'ecran ultra leger : capture GPU, encodage materiel, Web
 str0m = { version = "0.26", default-features = false, features = ["wincrypto"] }
 igd-next = "0.18"
 opusic-sys = "0.7"
+qrcodegen = "1.8"
 windows-core = "0.62"
 
 [dependencies.windows]

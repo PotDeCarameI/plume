@@ -18,6 +18,8 @@ use str0m::{Candidate, Event as Ev, IceConnectionState, Input, Output, Rtc, RtcC
 use windows::Win32::Networking::WinSock::{WSAEventSelect, FD_READ, SOCKET, WSAEVENT};
 
 pub const MAX_VIEWERS: usize = 10;
+/// Refus : deja MAX_VIEWERS spectateurs.
+pub const FULL: &str = "complet";
 const START_KBPS: u32 = 2500;
 
 /// Image H.264 encodee, partagee sans copie entre les spectateurs.
@@ -188,7 +190,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, media: Receiver<Media>, joins: Rece
     while !sh.stop.load(Relaxed) {
         while let Ok(j) = joins.try_recv() {
             let r = if peers.len() >= MAX_VIEWERS {
-                Err("Trop de spectateurs.".to_string())
+                Err(FULL.to_string())
             } else {
                 let public = *sh.public.lock().unwrap();
                 join(&j.offer, port, public, j.lan, max_kbps).map(|(rtc, answer)| {
@@ -266,7 +268,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>, media: Receiver<Media>, joins: Rece
         peers.retain(|p| p.rtc.is_alive() && (p.connected || p.born.elapsed() < Duration::from_secs(20)));
 
         // Le debit suit le spectateur le moins bien connecte : on n'encode qu'une fois.
-        let sound = if sh.sound { crate::audio::KBPS } else { 0 };
+        let sound = if sh.sound_pid.load(Relaxed) != 0 { crate::audio::KBPS } else { 0 };
         let watching = peers.iter().filter(|p| p.connected && p.video.is_some());
         let est = watching.clone().map(|p| if p.lan { max_kbps } else { (p.kbps * 9 / 10).saturating_sub(sound) }).min();
         sh.target_kbps.store(est.unwrap_or(START_KBPS).clamp(300, max_kbps), Relaxed);

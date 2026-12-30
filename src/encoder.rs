@@ -232,7 +232,7 @@ impl Encoder {
     }
 
     /// Traite les evenements en attente et rend les images encodees (Annex B, horodatage).
-    pub fn drain(&mut self, mut sink: impl FnMut(Vec<u8>, i64, bool)) -> Result<()> {
+    pub fn drain(&mut self, mut sink: impl FnMut(Arc<[u8]>, i64, bool)) -> Result<()> {
         loop {
             let Some(ev) = self.queue.lock().unwrap().pop_front() else { return Ok(()) };
             if ev == METransformNeedInput.0 {
@@ -243,7 +243,7 @@ impl Encoder {
                     if key && !has_nal(&data, 7) {
                         let mut d = self.header.clone();
                         d.extend_from_slice(&data);
-                        sink(d, t, key);
+                        sink(d.into(), t, key);
                     } else {
                         sink(data, t, key);
                     }
@@ -252,7 +252,7 @@ impl Encoder {
         }
     }
 
-    fn output(&mut self) -> Result<Option<(Vec<u8>, i64)>> {
+    fn output(&mut self) -> Result<Option<(Arc<[u8]>, i64)>> {
         unsafe {
             let sample = if self.provides_samples {
                 None
@@ -279,7 +279,7 @@ impl Encoder {
             let buf = sample.ConvertToContiguousBuffer()?;
             let (mut p, mut n) = (std::ptr::null_mut(), 0);
             buf.Lock(&mut p, None, Some(&mut n))?;
-            let v = std::slice::from_raw_parts(p, n as usize).to_vec();
+            let v: Arc<[u8]> = std::slice::from_raw_parts(p, n as usize).into(); // seule copie en memoire centrale
             buf.Unlock()?;
             Ok(Some((v, sample.GetSampleTime().unwrap_or(0))))
         }
@@ -289,6 +289,8 @@ impl Encoder {
 impl Drop for Encoder {
     fn drop(&mut self) {
         unsafe {
+            // Oublie les images en cours, sinon l'arret les attend (jusqu'a 5 s chez NVIDIA).
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             if let Ok(s) = self.mft.cast::<IMFShutdown>() {
                 let _ = s.Shutdown();
@@ -298,9 +300,18 @@ impl Drop for Encoder {
     }
 }
 
-/// Le flux Annex B contient-il une unite NAL de ce type ?
+/// L'image contient-elle une unite NAL de ce type ? Les entetes precedent les pixels :
+/// on s'arrete a la premiere tranche (types 1 et 5), sans parcourir toute l'image.
 pub fn has_nal(d: &[u8], kind: u8) -> bool {
-    d.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == kind)
+    for w in d.windows(4) {
+        if w[..3] == [0, 0, 1] {
+            let k = w[3] & 0x1f;
+            if k == kind || k == 1 || k == 5 {
+                return k == kind;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -310,5 +321,6 @@ mod tests {
     fn detecte_les_nal() {
         let d = [0, 0, 0, 1, 0x67, 9, 9, 0, 0, 1, 0x65, 1];
         assert!(has_nal(&d, 7) && has_nal(&d, 5) && !has_nal(&d, 1));
+        assert!(!has_nal(&[0, 0, 1, 0x41, 9, 0, 0, 1, 0x65], 5)); // apres la premiere tranche
     }
 }

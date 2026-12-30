@@ -1,73 +1,106 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
 <title>Plume</title>
 <style>
-html,body{margin:0;height:100%;background:#15181d;color:#eceef1;font:15px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+html,body{margin:0;height:100%;background:#0e1013;color:#f0f2f5;font:15px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
+[hidden]{display:none!important}
 video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
-#msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px}
-#msg[hidden]{display:none}
-#msg svg{display:block;width:64px;margin:0 auto 20px}
+#msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:#0e1013}
+#msg svg{display:block;width:72px;margin:0 auto 22px}
 #msg.wait svg{animation:p 1.6s ease-in-out infinite}
-#txt{max-width:34ch;font-size:17px}
+#txt{max-width:36ch;font-size:18px;text-wrap:balance}
 @keyframes p{50%{opacity:.45}}
-@media(prefers-reduced-motion:reduce){#msg.wait svg{animation:none}}
-#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:12px;align-items:center;padding:10px 14px;background:#15181de6;transition:opacity .2s}
+#bar{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:4px;align-items:center;box-sizing:border-box;max-width:calc(100vw - 24px);padding:6px;background:#16191ef2;border:1px solid #2a303a;border-radius:16px;box-shadow:0 8px 30px #0009;transition:opacity .2s,transform .2s}
+#bar.off{opacity:0;transform:translate(-50%,8px);pointer-events:none}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:10px;cursor:pointer}
 #bar button{display:grid;place-items:center;width:44px;height:44px;padding:0;flex:none}
-#bar button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-#snd{display:flex;gap:10px;align-items:center}
-#snd[hidden],#vol[hidden],#on[hidden],svg[hidden]{display:none}
-#vol{width:110px;height:32px;margin:0;accent-color:#f2b45a;cursor:pointer}
-#on{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:#f2b45a;color:#1b1e24;font-weight:600;padding:12px 22px;border-radius:24px;box-shadow:0 4px 18px #0008}
-#on:hover{background:#ffc673}
-@media(max-width:560px){#vol{width:84px}#stats{font-size:12px}}
-#bar.off{opacity:0;pointer-events:none}
-#stats{flex:1;min-width:0;font-variant-numeric:tabular-nums;color:#b9c0ca}
-button{font:inherit;color:inherit;background:#2a2f38;border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
-button:hover{background:#353b46}
+#bar button:hover{background:#2a303a}
+#bar button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 button:focus-visible,input:focus-visible{outline:2px solid #f2b45a;outline-offset:2px}
+#snd,#lev{display:flex;gap:8px;align-items:center}
+#vol{width:120px;height:32px;margin:0;accent-color:#f2b45a;cursor:pointer}
+#pct{width:46px;font-size:13px;color:#9aa3af;font-variant-numeric:tabular-nums}
+#pct.up{color:#f2b45a}
+#stats{min-width:0;padding:0 12px;font-size:13px;color:#9aa3af;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#on{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#f2b45a;color:#16181c;font-weight:600;padding:13px 24px;border-radius:24px;box-shadow:0 8px 30px #0009}
+#on:hover{background:#ffc673}
+@media(max-width:620px){#stats i{display:none}#vol{width:84px}#pct{display:none}}
+@media(max-width:400px){#stats{display:none}}
+@media(prefers-reduced-motion:reduce){#msg.wait svg{animation:none}#bar{transition:none}}
 </style>
 </head>
 <body>
 <video id="v" autoplay muted playsinline></video>
-<div id="msg" class="wait" role="status"><div><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#f2b45a"/><path d="M49 13C31 13 19 23 18 40l-5 11 4 1 5-9c17 1 27-11 27-30Z" fill="#1b1e24"/><path d="M20 45C25 34 32 27 41 21" fill="none" stroke="#f2b45a" stroke-width="2.6" stroke-linecap="round"/></svg><div id="txt">Connexion au partage…</div></div></div>
-<button id="on" hidden>Activer le son</button>
-<div id="bar"><div id="snd" hidden><button id="mute" title="Couper le son (M)" aria-label="Couper le son"><svg id="i1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/></svg><svg id="i0" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="m17 9.5 5 5m0-5-5 5"/></svg></button><input id="vol" type="range" min="0" max="100" aria-label="Volume"></div><span id="stats"></span><button id="fs" title="Plein écran (F)" aria-label="Plein écran"><svg id="f1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><svg id="f0" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button></div>
+<div id="msg" class="wait" role="status"><div><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#f2b45a"/><path d="M49 13C31 13 19 23 18 40l-5 11 4 1 5-9c17 1 27-11 27-30Z" fill="#1b1e24"/><path d="M20 45C25 34 32 27 41 21" fill="none" stroke="#f2b45a" stroke-width="2.6" stroke-linecap="round"/></svg><div id="txt"></div></div></div>
+<button id="on" hidden></button>
+<div id="bar">
+<div id="snd" hidden><button id="mute"><svg id="i1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/></svg><svg id="i0" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="m17 9.5 5 5m0-5-5 5"/></svg></button><div id="lev"><input id="vol" type="range" min="0" max="300" step="5" aria-label="Volume"><span id="pct"></span></div></div>
+<span id="stats"></span>
+<button id="pip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h6"/><rect x="13" y="14" width="8" height="6" rx="1"/></svg></button>
+<button id="fs"><svg id="f1" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><svg id="f0" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>
+</div>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), key=location.hash.slice(1);
+const fr=/^fr/i.test(navigator.language), t=(f,e)=>fr?f:e;
+document.documentElement.lang=t('fr','en');
+const again=t(' Nouvel essai…',' Trying again…');
 let pc, timer, prev, sound=false;
-// Reglage du son, garde d'une visite a l'autre.
-let vol=.8, cut=false;
-try{const m=JSON.parse(localStorage.plume||'{}');if(m.vol>=0&&m.vol<=1)vol=m.vol;cut=!!m.cut}catch{}
+// Reglage du son, garde d'une visite a l'autre. 1 = niveau d'origine ; jusqu'a 3 par amplification.
+let vol=1, cut=false, blocked=false;
+try{const m=JSON.parse(localStorage.plume||'{}');if(m.vol>=0&&m.vol<=3)vol=m.vol;cut=!!m.cut}catch{}
 // Les iPhone ignorent le volume d'une page : seuls leurs boutons le reglent, on garde donc juste la coupure.
-v.volume=.5;const fixed=v.volume!==.5;$('vol').hidden=fixed;
-const icon=(id,on)=>$(id).toggleAttribute('hidden',!on);
+v.volume=.5;const fixed=v.volume!==.5;$('lev').hidden=fixed;
+const icon=(id,on)=>$(id).toggleAttribute('hidden',!on), label=(id,s,k)=>{$(id).title=s+(k?` (${k})`:'');$(id).setAttribute('aria-label',s)};
+const silent=()=>cut||blocked||(!fixed&&vol===0);
+// Au-dela de 100 %, le son passe par un amplificateur suivi d'un limiteur, et l'element video se tait.
+let amp;
+function boost(){
+  if(fixed||vol<=1||!v.srcObject||!v.srcObject.getAudioTracks().length)return false;
+  if(!amp){
+    const ctx=new AudioContext({latencyHint:'interactive'}),gain=ctx.createGain(),lim=ctx.createDynamicsCompressor();
+    lim.threshold.value=-6;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.003;lim.release.value=.1;
+    gain.connect(lim).connect(ctx.destination);amp={ctx,gain,lim};ctx.onstatechange=apply;
+  }
+  if(amp.from!==v.srcObject){amp.src?.disconnect();amp.src=amp.ctx.createMediaStreamSource(amp.from=v.srcObject);amp.src.connect(amp.gain)}
+  if(amp.ctx.state!=='running'){amp.ctx.resume().catch(()=>{});return false}
+  return true;
+}
+function apply(){
+  const up=boost();
+  if(!fixed)v.volume=Math.min(vol,1);
+  v.muted=silent()||up;
+  if(amp)amp.gain.gain.value=up&&!silent()?vol:0;
+  showSound();
+}
 function showSound(){
-  const off=v.muted||(!fixed&&vol===0);
-  $('snd').hidden=!sound;$('vol').value=off?0:vol*100;icon('i1',!off);icon('i0',off);
-  $('mute').title=(off?'Remettre':'Couper')+' le son (M)';$('mute').setAttribute('aria-label',off?'Remettre le son':'Couper le son');
-  $('on').hidden=!(sound&&v.muted&&!cut&&v.videoWidth);
+  const off=silent(), p=off?0:Math.round(vol*100);
+  $('snd').hidden=!sound;$('vol').value=p;$('pct').textContent=p+t(' %','%');$('pct').classList.toggle('up',p>100);
+  $('vol').setAttribute('aria-valuetext',p+' %');icon('i1',!off);icon('i0',off);
+  label('mute',off?t('Remettre le son','Unmute'):t('Couper le son','Mute'),'M');
+  $('on').hidden=!(sound&&blocked&&!cut&&v.videoWidth);
 }
 function setSound(c,n){
-  cut=c;if(n!==undefined)vol=n;if(!cut&&vol<.05)vol=n===undefined?.8:vol;
-  if(!fixed)v.volume=vol;v.muted=cut;showSound();
+  cut=c;blocked=false;if(n!==undefined)vol=n;else if(!cut&&vol<.05)vol=1;
+  apply();
   if(v.srcObject)v.play().catch(()=>{});
   try{localStorage.plume=JSON.stringify({vol,cut})}catch{}
 }
 async function play(){
-  if(!fixed)v.volume=vol;v.muted=cut||!sound;
+  blocked=false;apply();
   try{await v.play()}catch(x){
     if(x.name!=='NotAllowedError')return;
     // Un navigateur refuse souvent le son avant un premier clic : on demarre muet et on le propose.
-    v.muted=true;
-    try{await v.play()}catch(y){if(y.name==='NotAllowedError')say('Touche l’écran pour lancer la vidéo.')}
+    blocked=true;apply();
+    try{await v.play()}catch(y){if(y.name==='NotAllowedError')say(t('Touche l’écran pour lancer la vidéo.','Tap the screen to start the video.'))}
   }
   showSound();
 }
-const say=(t,wait)=>{$('txt').textContent=t;$('msg').hidden=!t;$('msg').classList.toggle('wait',!!wait)};
-function retry(t){say(t,true);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
+const say=(s,wait)=>{$('txt').textContent=s;$('msg').hidden=!s;$('msg').classList.toggle('wait',!!wait)};
+function retry(s){say(s+again,true);if(pc){pc.close();pc=null}clearTimeout(timer);timer=setTimeout(start,2500)}
 async function start(){
   clearTimeout(timer);prev=null;
   const p=pc=new RTCPeerConnection();
@@ -75,33 +108,38 @@ async function start(){
   const ra=p.addTransceiver('audio',{direction:'recvonly'}).receiver;
   // Direct : aucune mise en tampon volontaire.
   for(const x of [r,ra]){if('jitterBufferTarget' in x)x.jitterBufferTarget=0;if('playoutDelayHint' in x)x.playoutDelayHint=0}
-  p.onconnectionstatechange=()=>{if(p!==pc)return;if(p.connectionState==='connected'&&!v.videoWidth)say('Connecté, l’image arrive…',true);if(/failed|disconnected|closed/.test(p.connectionState))retry('Partage interrompu. Nouvel essai…')};
-  timer=setTimeout(()=>{if(p===pc&&p.connectionState!=='connected')retry('La vidéo n’arrive pas : ton réseau ou celui du partageur bloque l’UDP. Nouvel essai…')},12000);
+  p.onconnectionstatechange=()=>{if(p!==pc)return;if(p.connectionState==='connected'&&!v.videoWidth)say(t('Connecté, l’image arrive…','Connected, the picture is on its way…'),true);if(/failed|disconnected|closed/.test(p.connectionState))retry(t('Partage interrompu.','Sharing was interrupted.'))};
+  timer=setTimeout(()=>{if(p===pc&&p.connectionState!=='connected')retry(t('La vidéo n’arrive pas : ton réseau ou celui du partageur bloque l’UDP.','The video is not coming through: your network or the sharer’s blocks UDP.'))},12000);
   try{
     // Sans "stereo=1", les navigateurs decodent l'Opus en mono.
     const o=await p.createOffer();
     await p.setLocalDescription({type:'offer',sdp:o.sdp.replace(/useinbandfec=1/g,'useinbandfec=1;stereo=1')});
-    if(!/H264/i.test(p.localDescription.sdp))return say('Ce navigateur ne lit pas le H.264. Essaie Chrome, Edge, Firefox ou Safari.');
+    if(!/H264/i.test(p.localDescription.sdp))return say(t('Ce navigateur ne lit pas le H.264. Essaie Chrome, Edge, Firefox ou Safari.','This browser cannot play H.264. Try Chrome, Edge, Firefox or Safari.'));
     const res=await fetch('/offer',{method:'POST',headers:{'X-Key':key},body:p.localDescription.sdp});
     const txt=await res.text();
     if(p!==pc)return;
-    if(res.status===403){clearTimeout(timer);p.close();return say(txt)}
-    if(!res.ok)return retry(txt);
+    if(res.status===403){clearTimeout(timer);p.close();return say(t('Ce lien n’est plus valable. Demande le nouveau à la personne qui partage.','This link no longer works. Ask the person sharing for the new one.'))}
+    if(res.status===429)return retry(t('Il y a déjà trop de spectateurs.','There are already too many viewers.'));
+    if(!res.ok)return retry(t('Partage indisponible.','Sharing is unavailable.'));
     sound=res.headers.get('X-Sound')==='1';
     await p.setRemoteDescription({type:'answer',sdp:txt});
-    v.srcObject=new MediaStream(sound?[r.track,ra.track]:[r.track]);
+    v.srcObject=new MediaStream([r.track,ra.track]);
     play();
-  }catch(e){if(p===pc)retry('Partage hors ligne. Nouvel essai…')}
+  }catch(e){if(p===pc)retry(t('Partage hors ligne.','Sharing is offline.'))}
 }
 v.onplaying=()=>{say('');showSound()};v.onresize=showSound;
 setInterval(async()=>{
-  if(!pc||document.hidden)return;
-  let s,pair;(await pc.getStats()).forEach(x=>{if(x.type==='inbound-rtp'&&x.kind==='video')s=x;if(x.type==='candidate-pair'&&x.nominated)pair=x});
-  if(!s)return;
+  if(!pc)return;
+  let s,a,pair;(await pc.getStats()).forEach(x=>{if(x.type==='inbound-rtp')x.kind==='video'?s=x:a=x;if(x.type==='candidate-pair'&&x.nominated)pair=x});
+  // Le son peut etre ajoute en cours de partage.
+  if(!sound&&a&&a.bytesReceived>0){sound=true;showSound()}
+  if(!s||document.hidden)return;
   if(prev){
     const dt=(s.timestamp-prev.timestamp)/1000;
-    const ips=Math.round(((s.framesDecoded||0)-(prev.framesDecoded||0))/dt), mb=(s.bytesReceived-prev.bytesReceived)*8/dt/1e6;
-    $('stats').textContent=`${s.frameWidth||0}×${s.frameHeight||0} · ${ips} images/s · ${mb.toFixed(1).replace('.',',')} Mbit/s`+(pair&&pair.currentRoundTripTime!=null?` · ping ${Math.round(pair.currentRoundTripTime*1000)} ms`:'');
+    const ips=Math.round(((s.framesDecoded||0)-(prev.framesDecoded||0))/dt), mb=((s.bytesReceived-prev.bytesReceived)*8/dt/1e6).toFixed(1);
+    const more=document.createElement('i');more.style.fontStyle='normal';
+    more.textContent=`  ·  ${ips} ${t('images/s','fps')}  ·  ${fr?mb.replace('.',','):mb} Mbit/s`;
+    $('stats').replaceChildren(`${s.frameWidth||0}×${s.frameHeight||0}`,more,pair&&pair.currentRoundTripTime!=null?`  ·  ${Math.round(pair.currentRoundTripTime*1000)} ms`:'');
   }
   prev=s;
 },1000);
@@ -109,15 +147,18 @@ let hide;const wake=()=>{$('bar').classList.remove('off');document.body.style.cu
 for(const e of['mousemove','touchstart','keydown'])addEventListener(e,wake);wake();
 const full=()=>document.fullscreenElement?document.exitFullscreen():(document.documentElement.requestFullscreen?document.documentElement.requestFullscreen():v.webkitEnterFullscreen());
 $('fs').onclick=full;v.ondblclick=full;
-const showFull=()=>{const on=!!document.fullscreenElement;icon('f1',!on);icon('f0',on);const t=on?'Quitter le plein écran':'Plein écran';$('fs').title=t+' (F)';$('fs').setAttribute('aria-label',t)};
+const showFull=()=>{const on=!!document.fullscreenElement;icon('f1',!on);icon('f0',on);label('fs',on?t('Quitter le plein écran','Exit full screen'):t('Plein écran','Full screen'),'F')};
 document.addEventListener('fullscreenchange',showFull);showFull();
-$('mute').onclick=()=>setSound(!(v.muted||(!fixed&&vol===0)));
-$('on').onclick=()=>setSound(false);
+const pip=()=>document.pictureInPictureElement?document.exitPictureInPicture():v.requestPictureInPicture().catch(()=>{});
+$('pip').hidden=!document.pictureInPictureEnabled;$('pip').onclick=pip;label('pip',t('Petite fenêtre','Mini player'),'P');
+$('mute').onclick=()=>setSound(!silent());
+$('on').textContent=t('Activer le son','Turn sound on');$('on').onclick=()=>setSound(false);
 $('vol').oninput=e=>setSound(e.target.value==='0',e.target.value/100);
-addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.repeat)return;const k=e.key.toLowerCase();if(k==='f')full();if(k==='m'&&sound)$('mute').click()});
+addEventListener('pointerdown',()=>{if(amp&&amp.ctx.state!=='running')apply()});
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.repeat)return;const k=e.key.toLowerCase();if(k==='f')full();if(k==='m'&&sound)$('mute').click();if(k==='p'&&!$('pip').hidden&&v.videoWidth)pip()});
 $('msg').onclick=()=>v.srcObject&&v.play().catch(()=>{});
 addEventListener('pagehide',()=>pc&&pc.close());
-key?start():say('Lien incomplet : redemande-le à la personne qui partage.');
+key?(say(t('Connexion au partage…','Connecting…'),true),start()):say(t('Lien incomplet : redemande-le à la personne qui partage.','Incomplete link: ask the person sharing to send it again.'));
 </script>
 </body>
 </html>

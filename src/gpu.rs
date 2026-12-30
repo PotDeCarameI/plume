@@ -70,7 +70,7 @@ const POOL: i32 = 3;
 const BGRA: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
 impl Capture {
-    pub fn new(dev: &ID3D11Device, item: &GraphicsCaptureItem, arrived: Arc<Event>, fps: u32) -> Result<Self> {
+    pub fn new(dev: &ID3D11Device, item: &GraphicsCaptureItem, arrived: Arc<Event>, fps: u32, cursor: bool) -> Result<Self> {
         let winrt_dev: IDirect3DDevice =
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>()?)? }.cast()?;
         let size = item.Size()?;
@@ -90,6 +90,9 @@ impl Capture {
         let session = pool.CreateCaptureSession(item)?;
         // Confort, absent des Windows 10 anciens : on ignore l'echec.
         let _ = session.SetIsBorderRequired(false);
+        if !cursor {
+            let _ = session.SetIsCursorCaptureEnabled(false);
+        }
         let me = Self { winrt_dev, pool, session, size, closed };
         me.set_fps(fps);
         me.session.StartCapture()?;
@@ -134,6 +137,8 @@ struct Processor {
     en: ID3D11VideoProcessorEnumerator,
     vp: ID3D11VideoProcessor,
     outs: Vec<ID3D11VideoProcessorOutputView>,
+    /// Vues des textures de capture, qui tournent en boucle : inutile d'en recreer a chaque image.
+    views: Vec<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
 }
 
 pub struct Converter {
@@ -207,7 +212,7 @@ impl Converter {
                 self.vdev.CreateVideoProcessorOutputView(t, &en, &d, Some(&mut v))?;
                 outs.push(v.unwrap());
             }
-            Ok(Processor { src, en, vp, outs })
+            Ok(Processor { src, en, vp, outs, views: Vec::new() })
         }
     }
 
@@ -219,16 +224,22 @@ impl Converter {
         if self.proc.as_ref().map(|p| p.src) != Some((d.Width, d.Height)) {
             self.proc = Some(self.processor((d.Width, d.Height))?);
         }
-        let p = self.proc.as_ref().unwrap();
+        let p = self.proc.as_mut().unwrap();
         let i = self.next;
         self.next = (i + 1) % self.ring.len();
         unsafe {
-            let vd = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                ..Default::default()
-            };
-            let mut view = None;
-            self.vdev.CreateVideoProcessorInputView(&tex, &p.en, &vd, Some(&mut view))?;
+            let mut view = p.views.iter().find(|v| v.0 == tex).map(|v| v.1.clone());
+            if view.is_none() {
+                let vd = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                    ..Default::default()
+                };
+                self.vdev.CreateVideoProcessorInputView(&tex, &p.en, &vd, Some(&mut view))?;
+                if p.views.len() >= 2 * POOL as usize {
+                    p.views.clear();
+                }
+                p.views.extend(view.clone().map(|v| (tex.clone(), v)));
+            }
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 pInputSurface: ManuallyDrop::new(view),

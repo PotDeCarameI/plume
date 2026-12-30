@@ -1,59 +1,65 @@
 # Plume
 
-Partage d'écran ultra léger pour Windows. Un seul `.exe` pour partager, un simple navigateur pour regarder.
+[Français](README.fr.md)
 
-## Utilisation
+Ultra-light screen sharing for Windows. One `.exe` to share, any browser to watch.
 
-1. Lancer `Plume.exe`, choisir un écran ou une fenêtre, cliquer sur **Partager**.
-2. Au premier lancement, accepter la demande du pare-feu Windows.
-3. Envoyer le lien.
+## Usage
 
-Réseau local : ça marche directement. À distance, au choix :
+1. Start `Plume.exe`, pick a screen or a window, click **Start sharing**.
+2. On first launch, accept the Windows Firewall prompt.
+3. Send the link, or have the QR code scanned.
 
-- cocher **Accessible par Internet** : Plume ouvre le port 8787 (TCP et UDP) sur la box par UPnP et le referme à l'arrêt ;
-- rediriger ce port à la main vers le PC ;
-- utiliser Tailscale des deux côtés (remplacer l'adresse du lien par l'IP Tailscale), seule solution si l'opérateur partage l'IP (CGNAT).
+While sharing: pause (`Ctrl` + `Shift` + `F9` from any application), mute, and change the source or the sound without changing the link. The interface follows the Windows language; you can switch it in the settings.
 
-## Son
+On a local network it just works. For remote viewers, choose one:
 
-Plume partage le son d'**une seule application**, jamais celui de tout le PC : une conversation Discord ne part pas dans le stream.
+- turn on **Reachable from the Internet**: Plume opens port 8787 (TCP and UDP) on the router through UPnP and closes it when you stop;
+- forward that port to the PC yourself;
+- use Tailscale on both sides (replace the address in the link with the Tailscale IP), the only option if your provider shares your IP (CGNAT).
 
-- Fenêtre partagée : le son de son application est pris par défaut.
-- Écran entier : pas de son par défaut, choisir l'application dans la liste **Son**.
-- Navigateurs : Windows ne sépare pas les onglets, le son de tous les onglets est partagé.
+## Sound
 
-Côté spectateur : volume, coupure (`M`) et plein écran (`F`). Le navigateur peut demander un clic sur « Activer le son ».
+Plume shares the sound of **a single application**, never the whole PC: a Discord call does not end up in the stream.
 
-## Mises à jour
+- Shared window: the sound of its application is picked by default.
+- Whole screen: no sound by default, pick the application under **Sound**.
+- **Boost quiet sound** (settings, on by default) raises quiet applications by up to 18 dB, without clipping and without touching those that are already loud.
+- Browsers: Windows cannot separate tabs, so the sound of every tab is shared.
 
-Au lancement, Plume cherche la dernière release GitHub, vérifie son empreinte SHA-256 et remplace l'exe. La nouvelle version sert au lancement suivant. Pour désactiver : variable d'environnement `PLUME_NO_UPDATE=1`.
+For viewers: volume up to 300%, mute (`M`), full screen (`F`) and mini player (`P`). The browser may require a click on "Turn sound on".
 
-## Pourquoi c'est léger
+## Updates
 
-| Étape | Technique |
+On launch, Plume looks for the latest GitHub release, checks its SHA-256 digest and replaces the exe. The new version is used the next time you start it. To turn this off, set the environment variable `PLUME_NO_UPDATE=1`.
+
+## Why it is light
+
+| Step | Technique |
 |---|---|
-| Capture | Windows Graphics Capture : une image seulement quand l'écran change |
-| Mise à l'échelle, NV12 | Processeur vidéo du GPU, sans copie en mémoire centrale |
-| Encodage | H.264 matériel par Media Foundation (NVENC, AMF, Quick Sync), une seule fois pour tous les spectateurs |
-| Son | WASAPI par processus et Opus 96 kbit/s, presque rien pendant les silences |
-| Envoi | WebRTC (`str0m`), un thread et un socket, chiffrement Windows |
-| Sans spectateur | GPU libéré, threads endormis |
+| Capture | Windows Graphics Capture: a frame only when the screen changes |
+| Scaling, NV12 | GPU video processor, no copy to system memory |
+| Encoding | Hardware H.264 through Media Foundation (NVENC, AMF, Quick Sync), once for all viewers |
+| Sound | Per-process WASAPI and Opus at 96 kbit/s, almost nothing during silence |
+| Sending | WebRTC (`str0m`), one thread and one socket, Windows cryptography |
+| No viewers | GPU released, threads asleep |
 
-Débit et images/s suivent la connexion Internet du spectateur le plus lent. Si l'envoi prend du retard, Plume saute des images au lieu d'accumuler de la latence.
+Bitrate and frame rate follow the slowest remote viewer's connection. If sending falls behind, Plume skips frames instead of building up latency.
 
-## Limites
+## Limits
 
-- Le son demande Windows 10 version 2004 ou plus récent.
-- Il faut un encodeur H.264 matériel (pas de repli logiciel).
-- L'envoi est multiplié par le nombre de spectateurs (10 maximum).
-- La vidéo est chiffrée, mais la page et la clé passent en HTTP : quelqu'un qui intercepte le réseau pourrait voir le lien. Le lien change à chaque partage.
+- Sound needs Windows 10 version 2004 or later.
+- A hardware H.264 encoder is required (no software fallback).
+- Upload is multiplied by the number of viewers (10 at most).
+- The video is encrypted, but the page and the key travel over HTTP: someone intercepting the network could see the link. The link changes with every share.
 
-## Développement
+## Development
 
     cargo build --release
     cargo test
-    node tests/e2e/run.mjs target/release/plume.exe                     # latence, couleurs, fluidité
-    node tests/e2e/run.mjs target/release/plume.exe --lien 6000,1500    # spectateur distant, chute de débit
-    node tests/e2e/run.mjs target/release/plume.exe --son               # stéréo, isolation des autres applis
+    node tests/e2e/run.mjs target/release/plume.exe                     # latency, colours, smoothness
+    node tests/e2e/run.mjs target/release/plume.exe --lien 6000,1500    # remote viewer, bandwidth drop
+    node tests/e2e/run.mjs target/release/plume.exe --son               # stereo, isolation from other apps
+    node tests/e2e/run.mjs target/release/plume.exe --son --puis Parasite --rafale    # source changed every second
 
-Rust GNU + MinGW-w64 (WinLibs, avec CMake et Ninja ; `CMAKE_GENERATOR=Ninja`) suffisent (dont `windres` pour l'icône), sans Visual Studio. Sans fenêtre : `plume --console --source 0 --qualite 2` (`PLUME_LOG=1` pour le diagnostic).
+Rust GNU + MinGW-w64 (WinLibs, with CMake and Ninja; `CMAKE_GENERATOR=Ninja`) is enough (including `windres` for the icon), no Visual Studio needed. Without a window: `plume --console --source 0 --qualite 2` (`PLUME_LOG=1` for diagnostics). Code comments are in French.

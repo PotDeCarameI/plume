@@ -1,5 +1,5 @@
 // Test de bout en bout : mire -> plume.exe -> WebRTC -> Chrome headless.
-// node tests/e2e/run.mjs <plume.exe> [--fixe] [--qualite N] [--duree S] [--spectateurs N] [--lien KBPS[,KBPS2]] [--son] [--capture PAGE.png]
+// node tests/e2e/run.mjs <plume.exe> [--fixe] [--qualite N] [--duree S] [--spectateurs N] [--lien KBPS[,KBPS2]] [--son [--brut]] [--puis TITRE [--rafale]] [--pause] [--capture PAGE.png]
 // --son : partage le son de la mire pendant qu'une autre appli emet a 3000 Hz, qui ne doit pas s'entendre.
 // --lien : simule un spectateur distant (adresses locales injoignables, seule l'adresse publique passe) avec un acces limite (KBPS, puis KBPS2 a mi-parcours) via un relais UDP.
 import dgram from 'node:dgram';
@@ -39,15 +39,17 @@ async function lien(url){
   down.bind(Q,'0.0.0.0');u.port=Q;return u.href;
 }
 const ecoute=`(async()=>{
- const etat=()=>({boutonSon:!$('on').hidden,muet:v.muted,volume:v.volume,reglage:!$('snd').hidden}),avant=etat();
+ const etat=()=>({boutonSon:!$('on').hidden,muet:v.muted,volume:v.volume,ampli:amp?amp.gain.gain.value:0,reglage:!$('snd').hidden}),avant=etat();
  if(!$('on').hidden)$('on').click();await new Promise(r=>setTimeout(r,300));const apres=etat();
  const A=new AudioContext();await A.resume();const sp=A.createChannelSplitter(2);A.createMediaStreamSource(v.srcObject).connect(sp);
  const an=[0,1].map(i=>{const n=A.createAnalyser();n.fftSize=8192;n.smoothingTimeConstant=0;sp.connect(n,i);return n});
  await new Promise(r=>setTimeout(r,1500));
- const db=an.map(n=>{const d=new Float32Array(n.frequencyBinCount);n.getFloatFrequencyData(d);return Object.fromEntries([440,1320,3000].map(f=>{const b=Math.round(f*8192/A.sampleRate);return[f,Math.round(Math.max(...d.slice(b-2,b+3)))]}))});
+ const lire=an=>an.map(n=>{const d=new Float32Array(n.frequencyBinCount);n.getFloatFrequencyData(d);return Object.fromEntries([440,1320,3000].map(f=>{const b=Math.round(f*8192/A.sampleRate);return[f,Math.round(Math.max(...d.slice(b-2,b+3)))]}))}),db=lire(an);
+ $('vol').value=300;$('vol').oninput({target:$('vol')});await new Promise(r=>setTimeout(r,300));const fort=etat();
+ const n=amp.ctx.createAnalyser();n.fftSize=8192;n.smoothingTimeConstant=0;amp.lim.connect(n);await new Promise(r=>setTimeout(r,800));const amplifie=lire([n])[0];
  let s;(await pc.getStats()).forEach(q=>{if(q.type==='inbound-rtp'&&q.kind==='audio')s=q});
  $('vol').value=30;$('vol').oninput({target:$('vol')});const regle=etat();$('mute').click();const coupe=etat();$('mute').click();
- return {avant,apres,regle,coupe,gauche:db[0],droite:db[1],kbps:s&&Math.round(s.bytesReceived*8/1000/((s.timestamp-t0)/1000)),tamponMs:s&&Math.round(s.jitterBufferDelay/s.jitterBufferEmittedCount*1000),masque:s&&+(s.concealedSamples/s.totalSamplesReceived).toFixed(3)}})()`.replace('t0','(performance.timeOrigin)');
+ return {avant,apres,fort,amplifie,regle,coupe,gauche:db[0],droite:db[1],kbps:s&&Math.round(s.bytesReceived*8/1000/((s.timestamp-t0)/1000)),tamponMs:s&&Math.round(s.jitterBufferDelay/s.jitterBufferEmittedCount*1000),masque:s&&+(s.concealedSamples/s.totalSamplesReceived).toFixed(3)}})()`.replace('t0','(performance.timeOrigin)');
 const probe=`(async()=>{const k=document.createElement('canvas'),W=k.width=v.videoWidth,H=k.height=v.videoHeight,x=k.getContext('2d',{willReadFrequently:true});
  const lat=[];let px;
  for(let n=0;n<40;n++){await new Promise(r=>{const t=setTimeout(r,300);v.requestVideoFrameCallback(()=>{clearTimeout(t);r()})});const now=Date.now()>>>0;x.drawImage(v,0,0);
@@ -59,11 +61,12 @@ const probe=`(async()=>{const k=document.createElement('canvas'),W=k.width=v.vid
  let s;(await pc.getStats()).forEach(q=>{if(q.type==='inbound-rtp'&&q.kind==='video')s=q});
  lat.sort((a,b)=>a-b);
  return {etat:pc.connectionState,taille:W+'x'+H,latenceMs:{mediane:lat[lat.length>>1],p90:lat[Math.floor(lat.length*.9)]},couleurs:px,decodees:s.framesDecoded,perdues:s.framesDropped,paquetsPerdus:s.packetsLost,gels:s.freezeCount,decodeur:s.decoderImplementation}})()`;
+let log='';const journal=()=>console.log(log.split('\n').filter(l=>l.startsWith('spect')||l.startsWith('log')||l.startsWith('err')).map(l=>l.trim()).join('\n'));
 try{
   await browser(pathToFileURL(join(here,'mire.html')).href+(fixe?'#fixe':''),false,['--autoplay-policy=no-user-gesture-required']);
   if(a.includes('--son'))await browser(pathToFileURL(join(here,'mire.html')).href+'#parasite',false,['--autoplay-policy=no-user-gesture-required','--window-position=700,300']);await sleep(1500);
   const exe=resolve(a[0]);
-  let log='';const host=spawn(exe,['--console','--titre',opt('--titre','Mire Plume'),'--qualite',opt('--qualite','2'),'--duree',String(duree+20),...(a.includes('--son')?['--son']:[])],{env:{...process.env,...(opt('--lien')?{PLUME_WAN:'1',PLUME_PUBLIC:`${ip}:${RELAIS}`}:{})}});kids.push(host);host.stdout.on('data',d=>log+=d);
+  const host=spawn(exe,['--console','--titre',opt('--titre','Mire Plume'),'--qualite',opt('--qualite','2'),'--duree',String(duree+20),...(a.includes('--brut')?['--volume-brut']:[]),...['--pause','--rafale'].filter(o=>a.includes(o)),...(opt('--puis')?['--puis',opt('--puis')]:[]),...(a.includes('--son')?['--son']:[])],{env:{...process.env,...(opt('--lien')?{PLUME_WAN:'1',PLUME_PUBLIC:`${ip}:${RELAIS}`}:{})}});kids.push(host);host.stdout.on('data',d=>log+=d);
   let url;for(let i=0;i<50&&!url;i++){await sleep(100);url=log.match(/lien (\S+)/)?.[1]}
   if(opt('--lien'))url=await lien(url);
   const v=await Promise.all(Array.from({length:nb},()=>browser(url,true)));
@@ -72,6 +75,6 @@ try{
   if(opt('--capture')){await v[0]('wake()');await sleep(400);await v[0].photo(opt('--capture'))}
   if(a.includes('--son'))for(const e of v)console.log(JSON.stringify(await e(ecoute,true)));
   if(opt('--image')){const b=await v[0](`(()=>{const k=document.createElement('canvas');k.width=v.videoWidth;k.height=v.videoHeight;k.getContext('2d').drawImage(v,0,0);return k.toDataURL('image/jpeg',.8).split(',')[1]})()`);writeFileSync(opt('--image'),Buffer.from(b,'base64'))}
-  console.log(log.split('\n').filter(l=>l.startsWith('spect')||l.startsWith('log')||l.startsWith('err')).map(l=>l.trim()).join('\n'));
-}catch(e){console.error('ECHEC',e.message);process.exitCode=1}
+  journal();
+}catch(e){journal();console.error('ECHEC',e.message);process.exitCode=1}
 finally{for(const k of kids)spawn('taskkill',['/pid',String(k.pid),'/t','/f'],{stdio:'ignore'});await sleep(1500);for(const d of dirs)try{rmSync(d,{recursive:true,force:true,maxRetries:5})}catch{}process.exit()}
